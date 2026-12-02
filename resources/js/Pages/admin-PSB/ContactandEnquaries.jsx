@@ -1,56 +1,88 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { router, usePage } from "@inertiajs/react";
 import "../../../css/admin-PSB-css/admin-contact.css";
+import { toAdmin, PREVIEW } from "../../data/PSB-data/contactData";
 
 /* ====================================================================
    PSB ADMIN → CONTACT AND ENQUIRIES        /admin/psb/contact/*
 
-   Site map (PSB workspace → "Contact and Enquiries"), three modules in one screen:
-     1  Programme contact persons              → psb_contact_persons (+ media_assets for the photo)
-     2  Official email, phone, address, hours  → site_settings (group "contact")
-     3  General enquiry inbox                  → contact_enquiries (status workflow, assignment)
-   Plus the document's common screens: list with search / filter by status / sort,
-   create / edit with draft, preview and publish, drag to reorder, delete to Trash,
-   and a History tab (audit_logs). Use cases covered: "Manage Contact Persons and Details",
-   "Handle General Enquiries", "Send Notification Email" (address that receives new enquiries).
+   Layout:  [ editor (left) ]  [ THE REAL CONTACT PAGE (right, always visible) ]
 
-   SAMPLE DATA: the page works today (changes stay on screen only). Return an Inertia prop
-   named `contact` and it switches to LIVE mode:
+   How the preview works
+   - The right side is the real public Contact page, opened in a frame.
+   - Everything you type is sent to that page straight away (nothing is saved).
+   - When you click any box on the left, THIS FILE reaches into the frame (same site,
+     so it is allowed), scrolls the real page to that spot and lights it up with a
+     yellow frame and a small label. No change is needed on the public page for this.
+   - Nothing reaches visitors until you press Publish.
+   - The public page still needs the small preview hook (connectPreview) from
+     contactData.js, but only to show your typing (psb-draft). Scrolling and
+     highlighting are done from here.
+   - The preview must be on the same origin as the admin (use a relative URL such as /contact).
+
+   Tabs:  1 Top banner  2 Menu and extras  3 Reach us  4 People
+          5 Enquiry form  6 Visit us   |   Inbox   History
+
+   SAMPLE DATA: works today with the content of contactData.js (changes stay on screen only).
+   Return an Inertia prop named `contact` and it switches to LIVE mode:
 
    Inertia::render('admin/ContactandEnquaries', [
        'contact' => [
-           'content'   => ['persons' => [...], 'details' => [...]],   // same shape as `sampleContent`
-           'meta'      => [...],         // status, publishedAt, hasUnpublishedChanges, updatedBy, updatedAt
-           'catalog'   => ['programmes' => [...], 'admins' => [...], 'media' => [...]],
-           'enquiries' => [...],         // contact_enquiries rows for this site, newest first
-           'history'   => [...],         // audit_logs rows
-           'previewUrl'=> 'https://...', // optional signed preview link
+           'content'   => [...],   // same shape as toAdmin() in contactData.js
+           'meta'      => [...],   // status, publishedAt, hasUnpublishedChanges, updatedBy, updatedAt
+           'catalog'   => ['admins' => [...], 'media' => [...]],  // media: { id, name, type, alt, size, url }
+           'enquiries' => [...],   // contact_enquiries rows, newest first
+           'history'   => [...],   // audit_logs rows
+           'siteUrl'   => '/contact',      // optional: the public Contact page route
+           'previewUrl'=> 'https://...',   // optional signed link to the saved draft
        ],
    ]);
 
-   Map the three sidebar routes (/admin/psb/contact/persons, /details, /enquiries) to this
-   same component. LIVE requests are listed in ENDPOINTS. The controller must write audit_logs
-   and send the notification email.
+   Shape notes
+   - Lists carry an `id`. Use fromAdmin() from contactData.js to turn the admin shape
+     into the props the public Contact.jsx reads.
+   - hero: { enabled, eyebrow, heading, text, bgType: image|video|color, imageId, videoId,
+             posterId, alt, overlay (0-80), buttons[] }.  The ids point to the Media Library.
+   - visit.offices[].lines = array of strings. hours = null ("by appointment") or 7 rows
+     { day, open, close } Monday first, 'HH:MM', null for closed.
+   - A person's photo is stored as `mediaId`.
 ==================================================================== */
 
 const BASE = "/admin/psb"; // keep in sync with psbRoutes.js
+const PUBLIC_URL = "/contact"; // the real public Contact Us page (the route that renders Contact.jsx)
 const ENDPOINTS = {
-    save: `${BASE}/contact`, // PUT   { content }               save contact persons + details as draft
-    publish: `${BASE}/contact/publish`, // POST  { content }               save + publish
-    enquiry: `${BASE}/contact/enquiries`, // PUT   /{id} { status, assignedTo }   |   DELETE /{id}
-    bulk: `${BASE}/contact/enquiries/bulk`, // POST  { ids, status } | { ids, delete: true }
-    upload: `${BASE}/media-library/upload`, // POST  multipart { file }
+    save: `${BASE}/contact`, // PUT   { content }   save as draft
+    publish: `${BASE}/contact/publish`, // POST  { content }   save + publish
+    enquiry: `${BASE}/contact/enquiries`, // PUT /{id} { status, assignedTo } | DELETE /{id}
+    bulk: `${BASE}/contact/enquiries/bulk`, // POST { ids, status } | { ids, delete: true }
+    upload: `${BASE}/media-library/upload`, // POST multipart { file }
 };
 
 const TABS = [
-    { key: "persons", route: "persons", label: "Programme contact persons" },
-    { key: "details", route: "details", label: "Email, phone, address, hours" },
-    { key: "enquiries", route: "enquiries", label: "General enquiry inbox" },
+    { key: "hero", route: "banner", label: "Top banner", step: 1 },
+    { key: "page", route: "page", label: "Menu and extras", step: 2 },
+    { key: "reach", route: "reach", label: "Reach us", step: 3 },
+    { key: "people", route: "persons", label: "People", step: 4 },
+    { key: "enquiry", route: "form", label: "Enquiry form", step: 5 },
+    { key: "visit", route: "visit", label: "Visit us", step: 6 },
+    { key: "inbox", route: "enquiries", label: "Inbox" },
     { key: "history", route: "history", label: "History" },
 ];
+const CONTENT_TABS = ["hero", "page", "reach", "people", "enquiry", "visit"];
 
-const LIMITS = { persons: 12, hours: 7 };
+const GROUPS = [
+    { tab: "hero", label: "Top banner", keys: ["hero"] },
+    { tab: "page", label: "Menu and extras", keys: ["page", "sections", "ticker", "fab", "closing"] },
+    { tab: "reach", label: "Reach us", keys: ["reach"] },
+    { tab: "people", label: "People", keys: ["people"] },
+    { tab: "enquiry", label: "Enquiry form", keys: ["enquiry"] },
+    { tab: "visit", label: "Visit us", keys: ["visit"] },
+];
+
+const LIMITS = { ticker: 8, channels: 8, routes: 8, social: 8, people: 24, topics: 10, steps: 5, offices: 5, getting: 6, buttons: 3, heroButtons: 2 };
 const PAGE_SIZE = 8;
+const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const defaultHours = () => DAYS.map((day, i) => (i < 5 ? { day, open: "08:00", close: "17:00" } : { day, open: null, close: null }));
 
 const MIN = 60 * 1000;
 const NOW = Date.now();
@@ -60,130 +92,240 @@ const uid = () => `n${Date.now().toString(36)}${(counter += 1)}`;
 
 /* ------------------------------ sample data ------------------------------ */
 
-const sampleContent = {
-    persons: [
-        { id: "c1", name: "Siti Aminah", designation: "Programme Manager, Operations", email: "aminah@example.my", phone: "+60 4-979 0000", programmeId: null, mediaId: null },
-        { id: "c2", name: "Muhammad Hafiz", designation: "Technical Lead, BVLOS Trials", email: "hafiz@example.my", phone: "+60 12-345 6789", programmeId: 1, mediaId: null },
-        { id: "c3", name: "Farah Nadia", designation: "Partnerships Officer", email: "farah@example.my", phone: "", programmeId: 3, mediaId: null },
-    ],
-    details: {
-        email: "info@perlis-sandbox.my",
-        phone: "+60 4-979 0000",
-        address: "Perlis Airspace Sandbox, Sungai Batu Pahat, 02600 Arau, Perlis, Malaysia",
-        notifyEmail: "enquiries@perlis-sandbox.my",
-        hours: [
-            { id: "h1", days: "Monday to Thursday", hours: "8.00 am to 5.00 pm" },
-            { id: "h2", days: "Friday", hours: "8.00 am to 12.15 pm, 2.45 pm to 5.00 pm" },
-            { id: "h3", days: "Saturday and Sunday", hours: "Closed" },
-        ],
-    },
-};
+/* the sample content is the real content of contactData.js */
+const sampleContent = (() => {
+    const c = toAdmin();
+    c.hero.imageId = 1;
+    return c;
+})();
 
 const sampleCatalog = {
-    programmes: [
-        { id: 1, title: "Open Call: BVLOS Corridor Trials" },
-        { id: 2, title: "First Responder Drone Exercise" },
-        { id: 3, title: "eVTOL Vertiport Demonstration" },
-        { id: 4, title: "UTM Integration Trial" },
-    ],
     admins: [
         { id: 3, name: "Aiman Hakim" },
         { id: 5, name: "Farid Rahman" },
         { id: 7, name: "Nurul Izzah" },
     ],
     media: [
-        { id: 1, name: "team-briefing.jpg", type: "image", alt: "Programme team at a briefing", size: "1.2 MB" },
+        { id: 1, name: "contact-hero.jpg", type: "image", alt: "Drone flying over the sandbox site", size: "1.2 MB" },
         { id: 2, name: "officer-portrait-1.jpg", type: "image", alt: "Portrait of a programme officer", size: "0.4 MB" },
         { id: 3, name: "officer-portrait-2.jpg", type: "image", alt: "Portrait of a technical lead", size: "0.5 MB" },
-        { id: 4, name: "site-aerial.jpg", type: "image", alt: "Aerial view of the site", size: "2.1 MB" },
+        { id: 4, name: "sandbox-flight.mp4", type: "video", alt: "", size: "6.8 MB" },
     ],
 };
 
 const sampleEnquiries = [
-    { id: 101, type: "programme", senderName: "Ahmad Zulkifli", senderEmail: "zulkifli@dronetech.example", organisation: "SkyLink Robotics", subject: "BVLOS corridor trial: eligibility for foreign companies", message: "Hello,\n\nWe are a drone logistics company based in Penang. Can foreign-owned companies apply for the BVLOS Corridor Trials open call? Please also tell us whether a local partner is required and which documents we should prepare.\n\nThank you.", status: "new", assignedTo: null, handledAt: null, createdAt: minsAgo(35) },
-    { id: 102, type: "general", senderName: "Dr. Lim Mei Ling", senderEmail: "lim@uni.example", organisation: "Universiti Utara Malaysia", subject: "Student visit to the sandbox site", message: "We would like to bring 30 final-year engineering students for a site visit in January. Is this possible, and what is the process?", status: "new", assignedTo: null, handledAt: null, createdAt: minsAgo(60 * 5) },
-    { id: 103, type: "programme", senderName: "Rajesh Kumar", senderEmail: "rajesh@aerofleet.example", organisation: "AeroFleet Sdn Bhd", subject: "eVTOL vertiport demonstration: power and charging", message: "Will charging infrastructure be available for the eVTOL demonstration, and what connector standards are supported?", status: "in_progress", assignedTo: 3, handledAt: null, createdAt: minsAgo(60 * 28) },
-    { id: 104, type: "general", senderName: "Nurul Huda", senderEmail: "huda@news.example", organisation: "Utusan Borneo", subject: "Media interview request", message: "We would like to interview a spokesperson about the sandbox for a feature on low-altitude airspace.", status: "in_progress", assignedTo: 5, handledAt: null, createdAt: minsAgo(60 * 30) },
-    { id: 105, type: "general", senderName: "Tan Wei Jie", senderEmail: "tan@investor.example", organisation: "Northern Ventures", subject: "Partnership and investment opportunities", message: "Our fund is interested in infrastructure and commercial pilots in the low-altitude economy. Who can we speak to?", status: "replied", assignedTo: 3, handledAt: minsAgo(60 * 50), createdAt: minsAgo(60 * 53) },
-    { id: 106, type: "programme", senderName: "Aisyah Rahman", senderEmail: "aisyah@agrodrone.example", organisation: "AgroDrone Malaysia", subject: "Agriculture monitoring trial dates", message: "When will the next agriculture monitoring trial open?", status: "replied", assignedTo: 5, handledAt: minsAgo(60 * 70), createdAt: minsAgo(60 * 76) },
-    { id: 107, type: "general", senderName: "Kamal Hassan", senderEmail: "kamal@example.my", organisation: "", subject: "Is the site open to the public?", message: "Can residents visit during demonstration days?", status: "closed", assignedTo: 3, handledAt: minsAgo(60 * 24 * 4), createdAt: minsAgo(60 * 24 * 5) },
-    { id: 108, type: "general", senderName: "Sarah Wong", senderEmail: "sarah@hr.example", organisation: "Recruit Plus", subject: "Careers at the sandbox", message: "Are you hiring operators or engineers?", status: "closed", assignedTo: null, handledAt: minsAgo(60 * 24 * 6), createdAt: minsAgo(60 * 24 * 7) },
-    { id: 109, type: "programme", senderName: "Ismail Yusof", senderEmail: "ismail@uavtraining.example", organisation: "UAV Training Hub", subject: "First responder exercise: observer places", message: "Can our instructors attend the First Responder Drone Exercise as observers?", status: "new", assignedTo: null, handledAt: null, createdAt: minsAgo(60 * 9) },
-    { id: 110, type: "general", senderName: "Chong Mei Yee", senderEmail: "chong@example.my", organisation: "Perlis State Government", subject: "Briefing for state officers", message: "We would like a briefing for state department heads next month.", status: "in_progress", assignedTo: 7, handledAt: null, createdAt: minsAgo(60 * 40) },
+    { id: 101, topic: "Testing and trials", senderName: "Ahmad Zulkifli", senderEmail: "zulkifli@dronetech.example", phone: "+60 12-888 1010", organisation: "SkyLink Robotics", subject: "BVLOS corridor trial: eligibility for foreign companies", message: "Hello,\n\nWe are a drone logistics company based in Penang. Can foreign-owned companies apply for the BVLOS Corridor Trials open call?\n\nThank you.", status: "new", assignedTo: null, handledAt: null, createdAt: minsAgo(35) },
+    { id: 102, topic: "General", senderName: "Dr. Lim Mei Ling", senderEmail: "lim@uni.example", phone: "", organisation: "Universiti Utara Malaysia", subject: "Student visit to the sandbox site", message: "We would like to bring 30 final-year engineering students for a site visit in January. Is this possible?", status: "new", assignedTo: null, handledAt: null, createdAt: minsAgo(60 * 5) },
+    { id: 103, topic: "Testing and trials", senderName: "Rajesh Kumar", senderEmail: "rajesh@aerofleet.example", phone: "+60 17-222 3344", organisation: "AeroFleet Sdn Bhd", subject: "eVTOL vertiport demonstration: power and charging", message: "Will charging infrastructure be available for the eVTOL demonstration?", status: "in_progress", assignedTo: 3, handledAt: null, createdAt: minsAgo(60 * 28) },
+    { id: 104, topic: "Media", senderName: "Nurul Huda", senderEmail: "huda@news.example", phone: "", organisation: "Utusan Borneo", subject: "Media interview request", message: "We would like to interview a spokesperson about the sandbox.", status: "in_progress", assignedTo: 5, handledAt: null, createdAt: minsAgo(60 * 30) },
+    { id: 105, topic: "Partnership", senderName: "Tan Wei Jie", senderEmail: "tan@investor.example", phone: "", organisation: "Northern Ventures", subject: "Partnership and investment opportunities", message: "Our fund is interested in commercial pilots. Who can we speak to?", status: "replied", assignedTo: 3, handledAt: minsAgo(60 * 50), createdAt: minsAgo(60 * 53) },
+    { id: 106, topic: "General", senderName: "Kamal Hassan", senderEmail: "kamal@example.my", phone: "", organisation: "", subject: "Is the site open to the public?", message: "Can residents visit during demonstration days?", status: "closed", assignedTo: 3, handledAt: minsAgo(60 * 24 * 4), createdAt: minsAgo(60 * 24 * 5) },
 ].map((e, i) => ({ ...e, reference: `ENQ-2026-${String(101 + i).padStart(4, "0")}` }));
 
-const sampleMeta = {
-    status: "published",
-    publishedAt: minsAgo(60 * 24 * 3),
-    hasUnpublishedChanges: false,
-    updatedBy: "Aiman Hakim",
-    updatedAt: minsAgo(60 * 24 * 3),
-};
+const sampleMeta = { status: "published", publishedAt: minsAgo(60 * 24 * 3), hasUnpublishedChanges: false, updatedBy: "Aiman Hakim", updatedAt: minsAgo(60 * 24 * 3) };
 
 const sampleHistory = [
-    { id: 5, user: "Aiman Hakim", action: "UPDATE", label: "Enquiry from Tan Wei Jie", at: minsAgo(60 * 50), changes: [{ field: "Status", from: "In progress", to: "Replied" }] },
-    { id: 4, user: "Aiman Hakim", action: "PUBLISH", label: "Contact page", at: minsAgo(60 * 24 * 3), changes: [{ field: "Office hours", from: "Monday to Friday", to: "Monday to Thursday, Friday" }] },
-    { id: 3, user: "Farid Rahman", action: "UPDATE", label: "Contact person: Muhammad Hafiz", at: minsAgo(60 * 24 * 3 + 40), changes: [{ field: "Programme", from: "General", to: "Open Call: BVLOS Corridor Trials" }] },
-    { id: 2, user: "Farid Rahman", action: "DELETE", label: "Contact person: Former officer", at: minsAgo(60 * 24 * 8), changes: [{ field: "Moved to Trash", from: "Former officer", to: "(deleted)" }] },
+    { id: 3, user: "Aiman Hakim", action: "UPDATE", label: "Enquiry from Tan Wei Jie", at: minsAgo(60 * 50), changes: [{ field: "Status", from: "In progress", to: "Replied" }] },
+    { id: 2, user: "Aiman Hakim", action: "PUBLISH", label: "Contact page", at: minsAgo(60 * 24 * 3), changes: [{ field: "Visit us", from: "Previous version", to: "Updated" }] },
     { id: 1, user: "Super Administrator", action: "CREATE", label: "Contact page", at: minsAgo(60 * 24 * 20), changes: [] },
 ];
 
-/* ------------------------------ labels ------------------------------ */
+/* ------------------------------ labels and rules ------------------------------ */
 
 const STATUS = {
-    new: { label: "New", tone: "warn" },
-    in_progress: { label: "In progress", tone: "dark" },
-    replied: { label: "Replied", tone: "ok" },
-    closed: { label: "Closed", tone: "off" },
+    new: { label: "New", tone: "warn", help: "waiting for a first reply" },
+    in_progress: { label: "In progress", tone: "dark", help: "someone is handling it" },
+    replied: { label: "Replied", tone: "ok", help: "answered, not closed" },
+    closed: { label: "Closed", tone: "off", help: "finished" },
 };
-
-const TYPE_LABEL = { general: "General", programme: "Programme", research_collab: "Research collaboration", training_services: "Training and services" };
-
 const SORTS = [
     { value: "newest", label: "Newest first" },
     { value: "oldest", label: "Oldest first" },
     { value: "status", label: "Needs action first" },
 ];
+const CHANNEL_TYPES = [
+    { value: "email", label: "Email" },
+    { value: "phone", label: "Phone call" },
+    { value: "whatsapp", label: "WhatsApp" },
+];
+const ROUTE_GO = [
+    { value: "people", label: "Show the right people" },
+    { value: "enquiry", label: "Open the enquiry form" },
+    { value: "visit", label: "Show an office and map" },
+    { value: "link", label: "Open another page" },
+];
+const BUTTON_STYLES = [
+    { value: "solid", label: "Filled" },
+    { value: "ghost", label: "Outline" },
+];
+const SECTION_NAME = { reach: "Reach us", people: "Contact persons", enquiry: "Enquiry form", visit: "Visit us" };
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE_RE = /^\+?[\d\s\-().]{7,20}$/;
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+const isLink = (v) => /^(https?:\/\/|\/|#|mailto:)/i.test((v || "").trim());
+const clone = (v) => JSON.parse(JSON.stringify(v));
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const moveIn = (list, from, to) => {
+    if (to < 0 || to >= list.length) return list;
+    const next = [...list];
+    const [item] = next.splice(from, 1);
+    next.splice(to, 0, item);
+    return next;
+};
+
+/* path helpers: "reach.channels.d1.label". A list segment matches an item id first, then an index */
+const step = (node, key) => (Array.isArray(node) ? node.find((x) => x && String(x.id) === key) ?? node[Number(key)] : node?.[key]);
+const getAt = (obj, path) => path.split(".").reduce(step, obj);
+const setIn = (obj, path, value) => {
+    const keys = path.split(".");
+    const parent = keys.slice(0, -1).reduce(step, obj);
+    if (parent) parent[keys[keys.length - 1]] = value;
+};
+
+const TAB_OF_ROOT = { hero: "hero", page: "page", sections: "page", ticker: "page", fab: "page", closing: "page", reach: "reach", people: "people", enquiry: "enquiry", visit: "visit" };
+const tabOfKey = (key) => TAB_OF_ROOT[key.split(".")[0]] || "page";
 
 /* the same rules your Laravel request should enforce. Returns { "path": "message" } */
 function validate(f) {
     const e = {};
     const need = (key, value, label, max) => {
         const v = (value ?? "").toString().trim();
-        if (!v) e[key] = `Enter ${label}.`;
+        if (!v) e[key] = `Please fill in ${label}.`;
         else if (max && v.length > max) e[key] = `Use ${max} characters or fewer.`;
     };
+    const mail = (key, value, label) => {
+        const v = (value || "").trim();
+        if (!v) e[key] = `Please fill in ${label}.`;
+        else if (!EMAIL_RE.test(v)) e[key] = "That email address does not look right.";
+    };
+    const link = (key, value, label) => {
+        if (!(value || "").trim()) e[key] = `Please fill in ${label}.`;
+        else if (!isLink(value)) e[key] = "Start with https://, / or #.";
+    };
+    const optional = (key, value, max) => { if ((value || "").length > max) e[key] = `Use ${max} characters or fewer.`; };
 
-    f.persons.forEach((p) => {
-        need(`persons.${p.id}.name`, p.name, "a name", 150);
-        need(`persons.${p.id}.designation`, p.designation, "a designation", 150);
-        const email = (p.email || "").trim();
-        const phone = (p.phone || "").trim();
-        if (!email && !phone) e[`persons.${p.id}.email`] = "Give an email or a phone number.";
-        if (email && !EMAIL_RE.test(email)) e[`persons.${p.id}.email`] = "Enter a valid email address.";
-        if (phone && !PHONE_RE.test(phone)) e[`persons.${p.id}.phone`] = "Enter a valid phone number, for example +60 4-979 0000.";
+    need("page.title", f.page.title, "the page title", 80);
+    need("page.description", f.page.description, "a short description", 200);
+
+    const h = f.hero;
+    if (h.enabled) {
+        need("hero.heading", h.heading, "a heading", 100);
+        optional("hero.eyebrow", h.eyebrow, 40);
+        optional("hero.text", h.text, 240);
+        if (h.bgType === "image" && !h.imageId) e["hero.imageId"] = "Choose a picture, or switch the background to Plain colour.";
+        if (h.bgType === "video" && !h.videoId) e["hero.videoId"] = "Choose a video, or switch the background to Picture.";
+        optional("hero.alt", h.alt, 120);
+        h.buttons.forEach((b) => { need(`hero.buttons.${b.id}.label`, b.label, "a label", 30); link(`hero.buttons.${b.id}.href`, b.href, "a link"); });
+    }
+
+    f.sections.forEach((s) => need(`sections.${s.id}.label`, s.label, "a menu label", 30));
+    if (!f.sections.some((s) => s.visible)) e.sections = "Show at least one section.";
+    f.ticker.forEach((t) => need(`ticker.${t.id}.text`, t.text, "the ticker text", 80));
+    if (f.fab.enabled) need("fab.label", f.fab.label, "the button label", 30);
+    if (f.closing.enabled) {
+        need("closing.heading", f.closing.heading, "a heading", 100);
+        need("closing.text", f.closing.text, "the text", 220);
+        f.closing.buttons.forEach((b) => { need(`closing.buttons.${b.id}.label`, b.label, "a label", 30); link(`closing.buttons.${b.id}.href`, b.href, "a link"); });
+    }
+
+    const r = f.reach;
+    need("reach.heading", r.heading, "a heading", 120);
+    optional("reach.lede", r.lede, 240);
+    need("reach.channelsTitle", r.channelsTitle, "a title", 60);
+    need("reach.routesTitle", r.routesTitle, "a title", 60);
+    if (r.statusOffice) need("reach.statusLabel", r.statusLabel, "a label", 40);
+    if (!r.channels.length) e["reach.channels"] = "Add at least one way to reach you.";
+    r.channels.forEach((c) => {
+        const k = `reach.channels.${c.id}`;
+        need(`${k}.label`, c.label, "a label", 50);
+        need(`${k}.note`, c.note, "a short note", 80);
+        const v = (c.value || "").trim();
+        if (!v) e[`${k}.value`] = c.type === "email" ? "Please fill in an email address." : "Please fill in a phone number.";
+        else if (c.type === "email" ? !EMAIL_RE.test(v) : !PHONE_RE.test(v)) e[`${k}.value`] = c.type === "email" ? "That email address does not look right." : "That phone number does not look right. Example: +60 4-979 0000";
+    });
+    r.routes.forEach((x) => {
+        const k = `reach.routes.${x.id}`;
+        need(`${k}.title`, x.title, "a title", 60);
+        optional(`${k}.text`, x.text, 100);
+        if (x.go === "people") need(`${k}.area`, x.area, "the area to filter by", 40);
+        if (x.go === "enquiry" && !f.enquiry.topics.some((t) => t.label === x.topic)) e[`${k}.topic`] = "Choose one of the enquiry topics.";
+        if (x.go === "visit" && !f.visit.offices.some((o) => o.id === x.office)) e[`${k}.office`] = "Choose an office.";
+        if (x.go === "link") link(`${k}.href`, x.href, "a link");
+    });
+    r.social.forEach((s) => { need(`reach.social.${s.id}.name`, s.name, "a name", 30); link(`reach.social.${s.id}.url`, s.url, "a link"); });
+
+    const p = f.people;
+    need("people.heading", p.heading, "a heading", 120);
+    optional("people.lede", p.lede, 240);
+    need("people.searchPlaceholder", p.searchPlaceholder, "the search hint", 60);
+    p.items.forEach((x) => {
+        const k = `people.items.${x.id}`;
+        need(`${k}.name`, x.name, "a name", 150);
+        need(`${k}.role`, x.role, "a role", 150);
+        need(`${k}.area`, x.area, "an area", 40);
+        need(`${k}.focus`, x.focus, "what they can help with", 160);
+        const email = (x.email || "").trim();
+        const phone = (x.phone || "").trim();
+        if (!email && !phone) e[`${k}.email`] = "Give an email or a phone number.";
+        if (email && !EMAIL_RE.test(email)) e[`${k}.email`] = "That email address does not look right.";
+        if (phone && !PHONE_RE.test(phone)) e[`${k}.phone`] = "That phone number does not look right. Example: +60 4-979 0000";
     });
 
-    const d = f.details;
-    if (!d.email.trim()) e["details.email"] = "Enter the official email address.";
-    else if (!EMAIL_RE.test(d.email.trim())) e["details.email"] = "Enter a valid email address.";
-    if (!d.phone.trim()) e["details.phone"] = "Enter the official phone number.";
-    else if (!PHONE_RE.test(d.phone.trim())) e["details.phone"] = "Enter a valid phone number, for example +60 4-979 0000.";
-    need("details.address", d.address, "the address", 300);
-    if (!d.notifyEmail.trim()) e["details.notifyEmail"] = "Enter where new enquiries should be emailed.";
-    else if (!EMAIL_RE.test(d.notifyEmail.trim())) e["details.notifyEmail"] = "Enter a valid email address.";
-    if (!d.hours.length) e["details.hours"] = "Add at least one row of office hours.";
-    d.hours.forEach((h) => { need(`details.hours.${h.id}.days`, h.days, "the days", 60); need(`details.hours.${h.id}.hours`, h.hours, "the hours", 80); });
+    const q = f.enquiry;
+    need("enquiry.heading", q.heading, "a heading", 120);
+    optional("enquiry.lede", q.lede, 240);
+    need("enquiry.topicsTitle", q.topicsTitle, "the question above the topics", 60);
+    mail("enquiry.fallbackEmail", q.fallbackEmail, "a fallback email address");
+    mail("enquiry.notifyEmail", q.notifyEmail, "where new enquiries should be emailed");
+    const max = Number(q.messageMax);
+    if (!Number.isInteger(max) || max < 200 || max > 5000) e["enquiry.messageMax"] = "Enter a whole number from 200 to 5000.";
+    need("enquiry.consent", q.consent, "the consent text", 200);
+    need("enquiry.button", q.button, "the button label", 30);
+    need("enquiry.successTitle", q.successTitle, "a title", 60);
+    need("enquiry.successText", q.successText, "the thank-you text", 200);
+    need("enquiry.successAgain", q.successAgain, "the button label", 40);
+    need("enquiry.fail", q.fail, "the error text", 200);
+    if (!q.topics.length) e["enquiry.topics"] = "Add at least one topic.";
+    const seen = new Set();
+    q.topics.forEach((t) => {
+        need(`enquiry.topics.${t.id}.label`, t.label, "a topic name", 40);
+        if (t.label && seen.has(t.label.trim().toLowerCase())) e[`enquiry.topics.${t.id}.label`] = "Each topic needs a different name.";
+        seen.add((t.label || "").trim().toLowerCase());
+        mail(`enquiry.topics.${t.id}.email`, t.email, "the email for this topic");
+    });
+    need("enquiry.next.title", q.next.title, "a title", 60);
+    optional("enquiry.next.note", q.next.note, 200);
+    q.next.steps.forEach((s) => { need(`enquiry.next.steps.${s.id}.title`, s.title, "a step title", 50); need(`enquiry.next.steps.${s.id}.text`, s.text, "a short description", 120); });
+
+    const v = f.visit;
+    need("visit.heading", v.heading, "a heading", 120);
+    optional("visit.lede", v.lede, 280);
+    need("visit.timeZone", v.timeZone, "a time zone, for example Asia/Kuala_Lumpur", 60);
+    try { new Intl.DateTimeFormat("en", { timeZone: v.timeZone }); } catch { if (v.timeZone.trim()) e["visit.timeZone"] = "Use a valid time zone name, for example Asia/Kuala_Lumpur."; }
+    if (!v.offices.length) e["visit.offices"] = "Add at least one office.";
+    v.offices.forEach((o) => {
+        const k = `visit.offices.${o.id}`;
+        need(`${k}.name`, o.name, "the office name", 60);
+        optional(`${k}.tag`, o.tag, 30);
+        if (!o.lines.some((l) => l.trim())) e[`${k}.lines`] = "Enter the address, one line per row.";
+        need(`${k}.mapQuery`, o.mapQuery, "what Google Maps should search for", 160);
+        optional(`${k}.hoursNote`, o.hoursNote, 200);
+        (o.hours || []).forEach((hr, i) => {
+            if (hr.open === null && hr.close === null) return;
+            if (!TIME_RE.test(hr.open || "") || !TIME_RE.test(hr.close || "")) e[`${k}.hours.${i}`] = `${hr.day}: set both the opening and closing time.`;
+            else if (hr.close <= hr.open) e[`${k}.hours.${i}`] = `${hr.day}: closing time must be after opening time.`;
+        });
+    });
+    need("visit.getting.title", v.getting.title, "a title", 60);
+    v.getting.items.forEach((g) => { need(`visit.getting.items.${g.id}.title`, g.title, "a title", 40); need(`visit.getting.items.${g.id}.text`, g.text, "a short description", 140); });
+
+    if (f.reach.statusOffice && !(v.offices.find((o) => o.id === f.reach.statusOffice)?.hours)) e["reach.statusOffice"] = "Choose an office that has opening hours.";
     return e;
 }
 
-const sectionOfKey = (key) => (key.startsWith("persons") ? "persons" : "details");
-const clone = (v) => JSON.parse(JSON.stringify(v));
-const isLink = (v) => /^(https?:\/\/|\/|#|mailto:)/i.test((v || "").trim());
-const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+/* ------------------------------ small utilities ------------------------------ */
 
 function formatDate(iso) {
     if (!iso) return "";
@@ -203,16 +345,231 @@ function timeAgo(iso) {
 
 const initialsOf = (name) => (name || "?").split(" ").filter(Boolean).slice(0, 2).map((p) => p[0]).join("").toUpperCase();
 
-/* "Low-altitude *airspace*" → plain text for lists / counters */
-const plain = (t = "") => t.replace(/\*/g, "");
-
-/* drawn thumbnail for a media asset (real files would use their own URL) */
 function thumbOf(item) {
     if (item?.url) return item.url;
     const label = (item?.name || "media").replace(/[<>&"]/g, "");
-    const video = item?.type === "video";
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200" preserveAspectRatio="xMidYMid slice"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b1a28"/><stop offset="1" stop-color="#1d4160"/></linearGradient></defs><rect width="320" height="200" fill="url(#g)"/><path d="M-10 170L120 110 330 70V110L130 150 -10 200Z" fill="#facc15" fill-opacity=".9"/>${video ? '<circle cx="160" cy="84" r="26" fill="#fff" fill-opacity=".92"/><path d="M152 70v28l24-14z" fill="#0b1a28"/>' : '<circle cx="160" cy="84" r="9" fill="#fff"/><path d="M130 54l60 60M190 54l-60 60" stroke="#fff" stroke-width="4" stroke-linecap="round"/>'}<text x="14" y="186" fill="#fff" font-family="Arial,sans-serif" font-size="13" font-weight="700">${label}</text></svg>`;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200" preserveAspectRatio="xMidYMid slice"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b1a28"/><stop offset="1" stop-color="#1d4160"/></linearGradient></defs><rect width="320" height="200" fill="url(#g)"/><path d="M-10 170L120 110 330 70V110L130 150 -10 200Z" fill="#facc15" fill-opacity=".9"/><circle cx="160" cy="84" r="9" fill="#fff"/><text x="14" y="186" fill="#fff" font-family="Arial,sans-serif" font-size="13" font-weight="700">${label}</text></svg>`;
     return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+/* ------------------------------ preview focus map ------------------------------
+   Turns the field the admin clicked (a path such as "reach.channels.d1.label")
+   into "where on the real page is that?". The real page is then scrolled to it
+   and highlighted (see runFocus inside SitePreview).
+   selector : CSS selector on the public Contact page
+   index    : which one of several matches (list items)
+   fallback : used when the selector finds nothing (for example a hidden part)
+   state    : idle | done | fail  (shows the form, the thank-you or the error)
+   office   : office id to open on the map tab (officeName is its visible name)
+   open     : a <details> to open (opening hours)
+------------------------------------------------------------------------------- */
+
+const ROOT_NAME = { hero: "Top banner", page: "Page name", sections: "Menu", ticker: "Moving strip", fab: "Floating button", closing: "Bottom banner", reach: "Reach us", people: "Contact persons", enquiry: "Enquiry form", visit: "Visit us" };
+const LEAF_NAME = {
+    eyebrow: "small text", heading: "heading", lede: "intro text", text: "text", title: "title", label: "label", value: "contact detail", note: "note", name: "name", role: "job title",
+    area: "area", focus: "what they help with", email: "email", phone: "phone", imageId: "picture", videoId: "video", posterId: "cover picture", mediaId: "photo", overlay: "darkness",
+    bgType: "background", alt: "picture description", buttons: "buttons", channels: "cards", routes: "shortcuts", social: "social links", items: "list", topics: "topics",
+    consent: "consent box", button: "send button", lines: "address", mapQuery: "map", hoursNote: "hours note", hours: "opening hours", timeZone: "time zone", tag: "small label",
+    statusOffice: "open or closed card", statusLabel: "open or closed card", channelsTitle: "title", routesTitle: "title", topicsTitle: "question", searchPlaceholder: "search box",
+    successTitle: "thank-you title", successText: "thank-you text", successAgain: "thank-you button", fail: "error text", messageMax: "message counter", notifyEmail: "email box",
+    fallbackEmail: "email link", steps: "steps", next: "what happens next", getting: "getting here", offices: "offices", url: "link", href: "link", enabled: "on or off", description: "description",
+};
+function describe(path) {
+    const p = (path || "").split(".");
+    const leaf = [...p].reverse().find((k) => LEAF_NAME[k]);
+    return `${ROOT_NAME[p[0]] || "Page"}${leaf && leaf !== p[0] ? ` · ${LEAF_NAME[leaf]}` : ""}`;
+}
+
+const SECTION_SEL = { hero: ".ct-hero", page: ".ct-subnav", sections: ".ct-subnav", ticker: ".ct-ticker", fab: ".ct-fab .ct-btn", closing: "#cta", reach: "#reach", people: "#people", enquiry: "#enquiry", visit: "#visit" };
+
+function focusFor(path, form) {
+    const p = path.split(".");
+    const root = p[0];
+    const sub = p[1];
+    const id = p[2];
+    const sec = SECTION_SEL[root] || "body";
+    const at = (list, key) => Math.max(0, (list || []).findIndex((x) => String(x.id) === String(key)));
+    const make = (selector, extra = {}) => ({ selector, fallback: sec, state: "idle", label: describe(path), ...extra });
+    const row = (sel, list, box, key = id) => (key ? make(sel, { index: at(list, key) }) : make(box || sel));
+
+    switch (root) {
+        case "hero":
+            if (sub === "eyebrow") return make(".ct-hero .ct-kicker");
+            if (sub === "heading") return make(".ct-hero h1");
+            if (sub === "text") return make(".ct-hero .ct-lede");
+            if (sub === "buttons") return row(".ct-hero-btns .ct-btn", form.hero.buttons, ".ct-hero-btns");
+            return make(".ct-hero");
+        case "page":
+            return make(".ct-subnav");
+        case "sections": {
+            const shown = form.sections.filter((s) => s.visible);
+            const i = shown.findIndex((s) => String(s.id) === String(sub));
+            return i >= 0 ? make(".ct-subnav li", { index: i }) : make(".ct-subnav");
+        }
+        case "ticker":
+            return make(".ct-ticker");
+        case "fab":
+            return make(".ct-fab .ct-btn", { showFab: true });
+        case "closing":
+            if (sub === "buttons") return row("#cta .ct-cta-btns a", form.closing.buttons, "#cta .ct-cta-btns");
+            return make("#cta");
+        case "reach":
+            if (sub === "heading" || sub === "lede") return make("#reach .ct-head");
+            if (sub === "statusOffice" || sub === "statusLabel") return make("#reach .ct-status");
+            if (sub === "channelsTitle") return make("#reach .ct-reach-main .ct-sub");
+            if (sub === "channels") return row("#reach .ct-channels > li:not(.ct-status)", form.reach.channels, "#reach .ct-channels");
+            if (sub === "routesTitle") return make("#reach .ct-routes .ct-sub");
+            if (sub === "routes") return row("#reach .ct-routes li", form.reach.routes, "#reach .ct-routes");
+            if (sub === "social") return row("#reach .ct-social a", form.reach.social, "#reach .ct-social");
+            return make("#reach");
+        case "people":
+            if (sub === "heading" || sub === "lede") return make("#people .ct-head", { resetPeople: true });
+            if (sub === "searchPlaceholder") return make("#people .ct-search", { resetPeople: true });
+            if (sub === "items") return { ...row("#people .ct-cards > li", form.people.items, "#people .ct-cards"), resetPeople: true };
+            return make("#people", { resetPeople: true });
+        case "enquiry":
+            if (sub === "heading" || sub === "lede") return make("#enquiry .ct-head");
+            if (sub === "topicsTitle") return make("#enquiry .ct-topics legend");
+            if (sub === "topics") return row("#enquiry .ct-topics label", form.enquiry.topics, "#enquiry .ct-topics");
+            if (sub === "notifyEmail" || sub === "fallbackEmail") return make("#enquiry .ct-form-foot");
+            if (sub === "messageMax") return make("#enquiry .ct-counter");
+            if (sub === "consent") return make("#enquiry .ct-check");
+            if (sub === "button") return make("#enquiry .ct-form-foot .ct-btn");
+            if (sub === "successTitle") return make("#enquiry .ct-done h3", { state: "done" });
+            if (sub === "successText") return make("#enquiry .ct-done p", { state: "done" });
+            if (sub === "successAgain") return make("#enquiry .ct-done .ct-btn", { state: "done" });
+            if (sub === "fail") return make("#enquiry .ct-err--box", { state: "fail" });
+            if (sub === "next" && p[2] === "title") return make("#enquiry .ct-next h3");
+            if (sub === "next" && p[2] === "note") return make("#enquiry .ct-next-note");
+            if (sub === "next" && p[2] === "steps") return row("#enquiry .ct-next li", form.enquiry.next.steps, "#enquiry .ct-next", p[3]);
+            if (sub === "next") return make("#enquiry .ct-next");
+            return make("#enquiry");
+        case "visit": {
+            if (sub === "heading" || sub === "lede") return make("#visit .ct-head");
+            if (sub === "timeZone") return make("#visit .ct-open");
+            if (sub === "getting" && p[2] === "title") return make("#visit .ct-getting .ct-sub");
+            if (sub === "getting" && p[2] === "items") return row("#visit .ct-get li", form.visit.getting.items, "#visit .ct-getting", p[3]);
+            if (sub === "getting") return make("#visit .ct-getting");
+            if (sub === "offices" && id) {
+                const o = form.visit.offices.find((x) => String(x.id) === String(id));
+                const k = p[3];
+                const b = { office: id, officeName: o?.name || "" };
+                if (k === "name") return make("#visit .ct-vname", b);
+                if (k === "tag") return make("#visit .ct-vtop .ct-chip", b);
+                if (k === "lines") return make("#visit .ct-addr", b);
+                if (k === "mapQuery") return make("#visit .ct-map", b);
+                if (k === "hoursNote") return make("#visit .ct-hours-note", b);
+                if (k === "hours") return o && o.hours ? make("#visit .ct-week", { ...b, open: "#visit .ct-week" }) : make("#visit .ct-open", b);
+                return make("#visit .ct-vcard", b);
+            }
+            if (sub === "offices") return make("#visit .ct-offices, #visit .ct-vcard");
+            return make("#visit");
+        }
+        default:
+            return make("body");
+    }
+}
+
+/* ------------------------------ scroll + highlight inside the preview frame ------------------------------
+   The preview frame is on the same site as this admin page, so we can reach into it
+   directly: no code is needed on the public page for scrolling and highlighting.
+------------------------------------------------------------------------------- */
+
+const BOX_ID = "psb-focus-box";
+const STYLE_ID = "psb-focus-style";
+
+function ensureFrameOverlay(doc) {
+    if (!doc.getElementById(STYLE_ID)) {
+        const style = doc.createElement("style");
+        style.id = STYLE_ID;
+        style.textContent = `
+            #${BOX_ID}{position:absolute;z-index:2147483000;pointer-events:none;box-sizing:border-box;
+                border:3px solid #facc15;border-radius:12px;background:rgba(250,204,21,.12);
+                box-shadow:0 0 0 4px rgba(250,204,21,.35),0 10px 30px rgba(0,0,0,.25);
+                transition:top .25s ease,left .25s ease,width .25s ease,height .25s ease,opacity .2s ease;opacity:0}
+            #${BOX_ID}.is-on{opacity:1}
+            #${BOX_ID} span{position:absolute;left:-3px;top:-30px;max-width:320px;padding:4px 10px;border-radius:8px 8px 8px 0;
+                background:#facc15;color:#0a0a0a;font:700 12px/1.3 system-ui,sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+            #${BOX_ID}.is-low span{top:auto;bottom:-30px;border-radius:0 8px 8px 8px}
+        `;
+        doc.head.appendChild(style);
+    }
+    let box = doc.getElementById(BOX_ID);
+    if (!box) {
+        box = doc.createElement("div");
+        box.id = BOX_ID;
+        box.setAttribute("aria-hidden", "true");
+        box.innerHTML = "<span></span>";
+        doc.body.appendChild(box);
+    }
+    return box;
+}
+
+function placeFrameBox(doc, win, el, label) {
+    const box = ensureFrameOverlay(doc);
+    const r = el.getBoundingClientRect();
+    const pad = 6;
+    const top = r.top + win.scrollY - pad;
+    box.style.top = `${top}px`;
+    box.style.left = `${r.left + win.scrollX - pad}px`;
+    box.style.width = `${r.width + pad * 2}px`;
+    box.style.height = `${r.height + pad * 2}px`;
+    box.classList.toggle("is-low", top < 36); // no room above: put the label below
+    const tag = box.querySelector("span");
+    if (tag && label) tag.textContent = label;
+    box.classList.add("is-on");
+}
+
+function scrollFrameTo(win, el) {
+    const r = el.getBoundingClientRect();
+    const vh = win.innerHeight;
+    const topInPage = r.top + win.scrollY;
+    const target = r.height > vh * 0.8 ? topInPage - 90 : topInPage - (vh - r.height) / 2;
+    win.scrollTo({ top: Math.max(0, target), behavior: "smooth" });
+}
+
+function findInFrame(doc, spec) {
+    const pick = (selector, index = 0) => {
+        try {
+            const list = doc.querySelectorAll(selector);
+            const el = list[index] || list[0];
+            return el && el.getClientRects().length ? el : null;
+        } catch {
+            return null; /* a bad selector: use the fallback */
+        }
+    };
+    return pick(spec.selector, spec.index ?? 0) || (spec.fallback ? pick(spec.fallback) : null);
+}
+
+function openDetailsInFrame(doc, selector) {
+    if (!selector) return;
+    try {
+        const el = doc.querySelector(selector);
+        const details = el && (el.tagName === "DETAILS" ? el : el.closest("details"));
+        if (details) details.open = true;
+    } catch { /* ignore */ }
+}
+
+/* put the real page in the right state first (office tab, people filter, floating button) */
+function prepareFrame(doc, win, spec) {
+    try {
+        if (spec.office) {
+            const name = (spec.officeName || "").trim().toLowerCase();
+            const tabs = [...doc.querySelectorAll('#visit [role="tab"], #visit button')];
+            const tab = name && tabs.find((b) => (b.textContent || "").toLowerCase().includes(name));
+            if (tab && tab.getAttribute("aria-selected") !== "true" && !/\bis-(on|active)\b/.test(tab.className)) tab.click();
+        }
+        if (spec.resetPeople) {
+            const all = [...doc.querySelectorAll("#people button")].find((b) => /^all\b/i.test((b.textContent || "").trim()));
+            if (all) all.click();
+            const input = doc.querySelector('#people input[type="search"], #people .ct-search input');
+            if (input && input.value) {
+                Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value").set.call(input, "");
+                input.dispatchEvent(new win.Event("input", { bubbles: true }));
+            }
+        }
+        if (spec.showFab) win.scrollTo(0, 500); /* some floating buttons appear only after scrolling */
+    } catch { /* ignore */ }
 }
 
 /* ------------------------------ shared state ------------------------------ */
@@ -225,33 +582,33 @@ const useEd = () => useContext(Ctx);
 function Icon({ name, size = 18 }) {
     const icons = {
         eye: (<><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></>),
+        edit: (<><path d="M4 20h4L19 9l-4-4L4 16z" /><path d="m13.5 6.5 4 4" /></>),
         save: (<><path d="M5 3h11l4 4v14H5z" /><path d="M8 3v6h8V3M8 21v-7h8v7" /></>),
         upload: (<><path d="M12 16V4M7 9l5-5 5 5" /><path d="M4 20h16" /></>),
-        clock: (<><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>),
-        more: (<><circle cx="5" cy="12" r="1.2" /><circle cx="12" cy="12" r="1.2" /><circle cx="19" cy="12" r="1.2" /></>),
         grip: (<><circle cx="9" cy="6" r="1.2" /><circle cx="15" cy="6" r="1.2" /><circle cx="9" cy="12" r="1.2" /><circle cx="15" cy="12" r="1.2" /><circle cx="9" cy="18" r="1.2" /><circle cx="15" cy="18" r="1.2" /></>),
         up: <path d="m6 15 6-6 6 6" />,
         down: <path d="m6 9 6 6 6-6" />,
         trash: (<><path d="M4 7h16M10 11v6M14 11v6" /><path d="M6 7l1 13h10l1-13M9 7V4h6v3" /></>),
         plus: <path d="M12 5v14M5 12h14" />,
-        pin: (<><path d="M12 17v5" /><path d="M9 3h6l-1 7 3 3H7l3-3z" /></>),
         close: <path d="M6 6l12 12M18 6 6 18" />,
         check: <path d="m5 12 5 5 9-10" />,
         alert: (<><path d="M12 3 2.5 20h19z" /><path d="M12 10v4M12 17.2v.1" /></>),
+        info: (<><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8v.1" /></>),
         search: (<><circle cx="11" cy="11" r="6.5" /><path d="m20 20-4-4" /></>),
         image: (<><rect x="3" y="3" width="18" height="18" rx="2" /><circle cx="8.5" cy="8.5" r="1.5" /><path d="m21 15-5-5L5 21" /></>),
+        video: (<><rect x="3" y="6" width="13" height="12" rx="2" /><path d="m16 10 5-3v10l-5-3z" /></>),
+        square: <rect x="4" y="4" width="16" height="16" rx="3" />,
         external: <path d="M14 4h6v6M20 4l-9 9M18 14v5H5V6h5" />,
-        history: (<><path d="M3 12a9 9 0 1 0 3-6.7" /><path d="M3 4v5h5M12 8v4l3 2" /></>),
-        unlink: (<><path d="M9 15 15 9" /><path d="M11 6l1.5-1.5a4 4 0 0 1 5.7 5.7L16.7 11.7M13 18l-1.5 1.5a4 4 0 0 1-5.7-5.7L7.3 12.3" /><path d="M3 3l18 18" /></>),
-        phone: <path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z" />,
-        mail: (<><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m4 7 8 6 8-6" /></>),
         send: <path d="M22 2 11 13M22 2l-7 20-4-9-9-4z" />,
         download: (<><path d="M12 4v11M7 11l5 5 5-5" /><path d="M4 20h16" /></>),
-        user: (<><circle cx="12" cy="8" r="4" /><path d="M5 21a7 7 0 0 1 14 0" /></>),
-        mappin: (<><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 0 1 16 0z" /><circle cx="12" cy="10" r="3" /></>),
         left: <path d="m15 6-6 6 6 6" />,
         right: <path d="m9 6 6 6-6 6" />,
         inbox: (<><path d="M3 13h5l1 3h6l1-3h5" /><path d="M5 5h14l2 8v6H3v-6z" /></>),
+        desktop: (<><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /></>),
+        mobile: (<><rect x="7" y="2" width="10" height="20" rx="2" /><path d="M11 18h2" /></>),
+        refresh: (<><path d="M20 11a8 8 0 1 0-2.3 5.7" /><path d="M20 4v7h-7" /></>),
+        expand: <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />,
+        target: (<><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="3" /></>),
     };
     return (
         <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -262,35 +619,11 @@ function Icon({ name, size = 18 }) {
 
 /* ------------------------------ form pieces ------------------------------ */
 
-function Toggle({ checked, onChange, label }) {
+function Toggle({ checked, onChange, label, onFocus }) {
     return (
-        <button type="button" role="switch" aria-checked={checked} aria-label={label} className={`ct-toggle ${checked ? "is-on" : ""}`} onClick={() => onChange(!checked)}>
+        <button type="button" role="switch" aria-checked={checked} aria-label={label} className={`ct-toggle ${checked ? "is-on" : ""}`} onFocus={onFocus} onClick={() => onChange(!checked)}>
             <span />
         </button>
-    );
-}
-
-/* One labelled text box or text area with a character counter and an error line */
-function Field({ label, hint, value, onChange, errorKey, max, rows, placeholder, className = "", type = "text" }) {
-    const { errors } = useEd();
-    const error = errors[errorKey];
-    const id = `ct-${errorKey}`;
-    const length = (value || "").length;
-
-    return (
-        <div className={`ct-field ${error ? "has-error" : ""} ${className}`}>
-            <div className="ct-field-top">
-                <label htmlFor={id}>{label}</label>
-                {max && <span className={`ct-count ${length > max ? "is-over" : ""}`}>{length}/{max}</span>}
-            </div>
-            {rows ? (
-                <textarea id={id} className="ct-input ct-textarea" rows={rows} value={value || ""} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
-            ) : (
-                <input id={id} type={type} className="ct-input" value={value || ""} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
-            )}
-            {hint && !error && <p className="ct-hint">{hint}</p>}
-            {error && <p className="ct-error" role="alert"><Icon name="alert" size={13} /> {error}</p>}
-        </div>
     );
 }
 
@@ -299,23 +632,146 @@ function ErrorLine({ errorKey }) {
     return errors[errorKey] ? <p className="ct-error" role="alert"><Icon name="alert" size={13} /> {errors[errorKey]}</p> : null;
 }
 
-function BlockHead({ title, text, aside }) {
+function Tip({ children }) {
+    return <p className="ct-tip"><Icon name="info" size={16} /><span>{children}</span></p>;
+}
+
+/* every box tells the preview where it is: clicking it scrolls the real page to that spot */
+function Field({ label, hint, value, onChange, errorKey, max, rows, placeholder, className = "", type = "text", list }) {
+    const { errors, focusOn } = useEd();
+    const error = errors[errorKey];
+    const id = `ct-${errorKey}`;
+    const length = (value ?? "").toString().length;
+    const onFocus = () => focusOn(errorKey);
+
     return (
-        <div className="ct-block-head">
-            <div>
-                <h3>{title}</h3>
-                {text && <p>{text}</p>}
+        <div className={`ct-field ${error ? "has-error" : ""} ${className}`}>
+            <div className="ct-field-top">
+                <label htmlFor={id}>{label}</label>
+                {max && <span className={`ct-count ${length > max ? "is-over" : ""}`}>{length}/{max}</span>}
             </div>
-            {aside}
+            {rows ? (
+                <textarea id={id} className="ct-input ct-textarea" rows={rows} value={value ?? ""} placeholder={placeholder} onFocus={onFocus} onClick={onFocus} onChange={(e) => onChange(e.target.value)} />
+            ) : (
+                <input id={id} type={type} list={list} className="ct-input" value={value ?? ""} placeholder={placeholder} onFocus={onFocus} onClick={onFocus} onChange={(e) => onChange(e.target.value)} />
+            )}
+            {hint && !error && <p className="ct-hint">{hint}</p>}
+            {error && <p className="ct-error" role="alert"><Icon name="alert" size={13} /> {error}</p>}
         </div>
     );
 }
 
-/* Drag to reorder: HTML5 drag from the handle, plus Up / Down buttons for keyboard users */
+function Bound({ path, ...rest }) {
+    const { form, setAt } = useEd();
+    return <Field {...rest} errorKey={path} value={getAt(form, path)} onChange={(v) => setAt(path, v)} />;
+}
+
+function BoundSelect({ path, label, options, hint }) {
+    const { form, setAt, errors, focusOn } = useEd();
+    const error = errors[path];
+    const id = `ct-${path}`;
+    return (
+        <div className={`ct-field ${error ? "has-error" : ""}`}>
+            <div className="ct-field-top"><label htmlFor={id}>{label}</label></div>
+            <select id={id} className="ct-input" value={getAt(form, path) ?? ""} onFocus={() => focusOn(path)} onClick={() => focusOn(path)} onChange={(e) => { setAt(path, e.target.value); focusOn(path); }}>
+                {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+            {hint && !error && <p className="ct-hint">{hint}</p>}
+            <ErrorLine errorKey={path} />
+        </div>
+    );
+}
+
+function Switch({ path, label, hint }) {
+    const { form, setAt, focusOn } = useEd();
+    return (
+        <div className="ct-switch-wrap">
+            <label className="ct-switch-row">
+                <Toggle checked={!!getAt(form, path)} onFocus={() => focusOn(path)} onChange={(v) => { setAt(path, v); focusOn(path); }} label={label} />
+                <span>{label}</span>
+            </label>
+            {hint && <p className="ct-hint">{hint}</p>}
+        </div>
+    );
+}
+
+/* big picture buttons: easier than a drop-down for a few choices */
+function ChoiceCards({ path, label, options, hint }) {
+    const { form, setAt, focusOn } = useEd();
+    const value = getAt(form, path);
+    return (
+        <div className="ct-field">
+            <div className="ct-field-top"><span className="ct-label">{label}</span></div>
+            <div className="ct-choices" role="radiogroup" aria-label={label}>
+                {options.map((o) => (
+                    <button key={o.value} type="button" role="radio" aria-checked={value === o.value} className={`ct-choice ${value === o.value ? "is-on" : ""}`} onClick={() => { setAt(path, o.value); focusOn(path); }}>
+                        <span className="ct-choice-ico"><Icon name={o.icon} size={22} /></span>
+                        <strong>{o.label}</strong>
+                        <small>{o.help}</small>
+                    </button>
+                ))}
+            </div>
+            {hint && <p className="ct-hint">{hint}</p>}
+        </div>
+    );
+}
+
+function Slider({ path, label, min = 0, max = 80, hint, low, high }) {
+    const { form, setAt, focusOn } = useEd();
+    const value = Number(getAt(form, path)) || 0;
+    return (
+        <div className="ct-field">
+            <div className="ct-field-top"><label htmlFor={`ct-${path}`}>{label}</label><span className="ct-range-value">{value}%</span></div>
+            <input id={`ct-${path}`} className="ct-range" type="range" min={min} max={max} step={5} value={value} onFocus={() => focusOn(path)} onMouseDown={() => focusOn(path)} onChange={(e) => setAt(path, Number(e.target.value))} />
+            <div className="ct-range-ends"><span>{low}</span><span>{high}</span></div>
+            {hint && <p className="ct-hint">{hint}</p>}
+        </div>
+    );
+}
+
+/* A foldable group of fields. Opens by itself when something inside it needs fixing. */
+function Block({ title, text, aside, watch, focus, defaultOpen = false, children }) {
+    const { errors, focusOn } = useEd();
+    const [open, setOpen] = useState(defaultOpen);
+    const keys = [].concat(watch || []);
+    const problems = Object.keys(errors).filter((k) => keys.some((w) => k === w || k.startsWith(`${w}.`))).length;
+    const shown = open || problems > 0;
+    const target = focus || keys[0];
+
+    return (
+        <div className={`ct-block ${shown ? "is-open" : ""}`}>
+            <button type="button" className="ct-block-head" aria-expanded={shown} onClick={() => { if (!shown && target) focusOn(target); setOpen(!shown); }}>
+                <span className="ct-block-title">
+                    <strong>{title}</strong>
+                    {text && <small>{text}</small>}
+                </span>
+                {problems > 0 && <span className="ct-badge-error">{problems}</span>}
+                {aside}
+                <span className="ct-chevron"><Icon name="down" size={16} /></span>
+            </button>
+            {shown && <div className="ct-block-body">{children}</div>}
+        </div>
+    );
+}
+
+function ModuleHead({ no, title, text, aside }) {
+    return (
+        <header className="ct-card-head">
+            <div>
+                <span className="ct-card-no">Step {no} of 6</span>
+                <h2>{title}</h2>
+                <p>{text}</p>
+            </div>
+            {aside}
+        </header>
+    );
+}
+
+const Limit = ({ n, max }) => <span className={`ct-limit ${n >= max ? "is-full" : ""}`}>{n} of {max}</span>;
+
 function useDrag(onReorder) {
     const from = useRef(null);
     const [over, setOver] = useState(null);
-
     return {
         over,
         handleProps: (i) => ({
@@ -341,12 +797,9 @@ function useDrag(onReorder) {
     };
 }
 
-/* An ordered list where every row can be edited, moved and removed.
-   removeKind "delete" → asks first and moves the row to Trash; "unpin" → just takes it off the page */
-function Orderable({ items, onMove, onRemove, removeKind = "delete", nameOf, children, empty }) {
+function Orderable({ items, onMove, onRemove, nameOf, children, empty, noRemove = false }) {
     const { askDelete } = useEd();
     const drag = useDrag(onMove);
-
     if (!items.length) return <p className="ct-empty">{empty}</p>;
 
     return (
@@ -361,10 +814,8 @@ function Orderable({ items, onMove, onRemove, removeKind = "delete", nameOf, chi
                     <div className="ct-item-tools">
                         <button type="button" className="ct-iconbtn" aria-label="Move up" title="Move up" disabled={i === 0} onClick={() => onMove(i, i - 1)}><Icon name="up" size={15} /></button>
                         <button type="button" className="ct-iconbtn" aria-label="Move down" title="Move down" disabled={i === items.length - 1} onClick={() => onMove(i, i + 1)}><Icon name="down" size={15} /></button>
-                        {removeKind === "delete" ? (
-                            <button type="button" className="ct-iconbtn is-danger" aria-label={`Delete ${nameOf(item)}`} title="Delete (moves to Trash)" onClick={() => askDelete({ what: nameOf(item), onConfirm: () => onRemove(i) })}><Icon name="trash" size={15} /></button>
-                        ) : (
-                            <button type="button" className="ct-iconbtn" aria-label={`Unpin ${nameOf(item)}`} title="Unpin from the Home page" onClick={() => onRemove(i)}><Icon name="unlink" size={15} /></button>
+                        {!noRemove && (
+                            <button type="button" className="ct-iconbtn is-danger" aria-label={`Delete ${nameOf(item)}`} title="Delete" onClick={() => askDelete({ what: nameOf(item), onConfirm: () => onRemove(i) })}><Icon name="trash" size={15} /></button>
                         )}
                     </div>
                 </li>
@@ -381,61 +832,84 @@ function AddButton({ onClick, children, disabled }) {
     );
 }
 
-const moveIn = (list, from, to) => {
-    if (to < 0 || to >= list.length) return list;
-    const next = [...list];
-    const [item] = next.splice(from, 1);
-    next.splice(to, 0, item);
-    return next;
-};
+function ListEditor({ path, nameOf, fields, empty, noRemove, addLabel, blank, max }) {
+    const { form, edit, focusOn } = useEd();
+    const items = getAt(form, path) || [];
+    return (
+        <>
+            <Orderable
+                items={items}
+                nameOf={nameOf}
+                empty={empty}
+                noRemove={noRemove}
+                onMove={(from, to) => edit((d) => setIn(d, path, moveIn(getAt(d, path), from, to)))}
+                onRemove={(i) => edit((d) => getAt(d, path).splice(i, 1))}
+            >
+                {fields}
+            </Orderable>
+            <ErrorLine errorKey={path} />
+            {addLabel && (
+                <AddButton
+                    disabled={max ? items.length >= max : false}
+                    onClick={() => { const item = { id: uid(), ...blank() }; edit((d) => getAt(d, path).push(item)); focusOn(`${path}.${item.id}`); }}
+                >
+                    {addLabel}
+                </AddButton>
+            )}
+        </>
+    );
+}
 
 /* ------------------------------ media ------------------------------ */
 
-function MediaField({ label, hint, mediaId, onChange, accept = "any", errorKey }) {
-    const { media, pickMedia } = useEd();
+function MediaField({ label, hint, mediaId, onChange, accept = "any", path }) {
+    const { media, pickMedia, focusOn, errors } = useEd();
     const asset = media.find((m) => m.id === mediaId);
     const needsAlt = asset && asset.type === "image" && !asset.alt;
+    const big = asset && asset.type === "video" && parseFloat(asset.size) > 15;
+    const kind = accept === "video" ? "video" : "picture";
+    const error = path ? errors[path] : null;
+
+    const choose = () => {
+        if (path) focusOn(path);
+        pickMedia({ accept, selected: mediaId, onPick: (id) => { onChange(id); if (path) focusOn(path); } });
+    };
 
     return (
-        <div className="ct-field">
+        <div className={`ct-field ${error ? "has-error" : ""}`}>
             <div className="ct-field-top"><label>{label}</label></div>
             <div className="ct-media">
-                <span className="ct-media-thumb">
-                    {asset ? <img src={thumbOf(asset)} alt="" /> : <Icon name="image" size={22} />}
-                </span>
+                <span className="ct-media-thumb">{asset ? (asset.type === "video" ? <Icon name="video" size={26} /> : <img src={thumbOf(asset)} alt="" />) : <Icon name={accept === "video" ? "video" : "image"} size={22} />}</span>
                 <div className="ct-media-text">
                     {asset ? (
                         <>
                             <strong>{asset.name}</strong>
-                            <small>{asset.type === "video" ? "Video" : "Image"} · {asset.size}</small>
-                            {needsAlt ? (
-                                <small className="ct-media-warn"><Icon name="alert" size={12} /> No alt text. Add it in the Media Library.</small>
-                            ) : (
-                                <small title={asset.alt}>Alt text: {asset.alt || "not needed for video"}</small>
-                            )}
+                            <small>{asset.type === "video" ? "Video" : "Picture"} · {asset.size}</small>
+                            {needsAlt && <small className="ct-media-warn"><Icon name="alert" size={12} /> No description. Add it in the Media Library.</small>}
+                            {big && <small className="ct-media-warn"><Icon name="alert" size={12} /> This video is big and may load slowly. Under 15 MB is best.</small>}
                         </>
                     ) : (
                         <>
-                            <strong>No file chosen</strong>
-                            <small>Pick a file from the Media Library</small>
+                            <strong>No {kind} chosen</strong>
+                            <small>Pick one from the Media Library</small>
                         </>
                     )}
                 </div>
                 <div className="ct-media-actions">
-                    <button type="button" className="ct-btn-small" onClick={() => pickMedia({ accept, selected: mediaId, onPick: onChange })}>{asset ? "Change" : "Choose"}</button>
-                    {asset && <button type="button" className="ct-btn-small is-quiet" onClick={() => onChange(null)}>Remove</button>}
+                    <button type="button" className="ct-btn-small" onClick={choose}>{asset ? "Change" : `Choose ${kind}`}</button>
+                    {asset && <button type="button" className="ct-btn-small is-quiet" onClick={() => { onChange(null); if (path) focusOn(path); }}>Remove</button>}
                 </div>
             </div>
-            {hint && <p className="ct-hint">{hint}</p>}
-            {errorKey && <ErrorLine errorKey={errorKey} />}
+            {hint && !error && <p className="ct-hint">{hint}</p>}
+            {error && <p className="ct-error" role="alert"><Icon name="alert" size={13} /> {error}</p>}
         </div>
     );
 }
 
 function MediaPicker({ state, media, onClose, onUpload }) {
     const [query, setQuery] = useState("");
-    const [type, setType] = useState(state.accept === "image" ? "image" : state.accept === "video" ? "video" : "all");
     const fileRef = useRef(null);
+    const wants = state.accept === "video" ? "video" : state.accept === "image" ? "picture" : "file";
 
     useEffect(() => {
         const onKey = (e) => e.key === "Escape" && onClose();
@@ -443,45 +917,33 @@ function MediaPicker({ state, media, onClose, onUpload }) {
         return () => window.removeEventListener("keydown", onKey);
     }, [onClose]);
 
-    const list = media.filter((m) => {
-        if (type !== "all" && m.type !== type) return false;
-        return !query.trim() || m.name.toLowerCase().includes(query.trim().toLowerCase()) || (m.alt || "").toLowerCase().includes(query.trim().toLowerCase());
-    });
+    const q = query.trim().toLowerCase();
+    const list = media.filter((m) => (state.accept === "image" ? m.type === "image" : state.accept === "video" ? m.type === "video" : true) && (!q || m.name.toLowerCase().includes(q) || (m.alt || "").toLowerCase().includes(q)));
 
     return (
         <div className="ct-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
             <div className="ct-dialog ct-picker" role="dialog" aria-modal="true" aria-labelledby="ct-picker-title">
                 <header className="ct-dialog-head">
                     <div>
-                        <h2 id="ct-picker-title">Media Library</h2>
-                        <p>Choose a file for this section. Files are managed in the Media Library.</p>
+                        <h2 id="ct-picker-title">Choose a {wants}</h2>
+                        <p>Click one to use it. You can also upload a new {wants}.</p>
                     </div>
                     <button type="button" className="ct-iconbtn" aria-label="Close" onClick={onClose}><Icon name="close" size={18} /></button>
                 </header>
-
                 <div className="ct-picker-tools">
                     <label className="ct-search">
                         <Icon name="search" size={16} />
-                        <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by file name or alt text" aria-label="Search media" />
+                        <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by file name" aria-label="Search media" />
                     </label>
-                    <select className="ct-input ct-select" value={type} onChange={(e) => setType(e.target.value)} aria-label="File type">
-                        <option value="all">All files</option>
-                        <option value="image">Images</option>
-                        <option value="video">Video</option>
-                    </select>
                     <button type="button" className="ct-btn-small" onClick={() => fileRef.current?.click()}><Icon name="upload" size={14} /> Upload</button>
-                    <input ref={fileRef} type="file" hidden accept="image/*,video/*" onChange={(e) => { const f = e.target.files?.[0]; if (f) onUpload(f); e.target.value = ""; }} />
+                    <input ref={fileRef} type="file" hidden accept={state.accept === "video" ? "video/*" : state.accept === "image" ? "image/*" : "image/*,video/*"} onChange={(e) => { const f = e.target.files?.[0]; if (f) onUpload(f); e.target.value = ""; }} />
                 </div>
-
                 <div className="ct-media-grid">
-                    {list.length === 0 && <p className="ct-empty">No files match. Try another search or upload a new file.</p>}
+                    {list.length === 0 && <p className="ct-empty">Nothing found. Try another word or upload a {wants}.</p>}
                     {list.map((m) => (
                         <button key={m.id} type="button" className={`ct-media-card ${state.selected === m.id ? "is-selected" : ""}`} onClick={() => { state.onPick(m.id); onClose(); }}>
-                            <img src={thumbOf(m)} alt="" />
-                            <span className="ct-media-card-text">
-                                <strong>{m.name}</strong>
-                                <small>{m.type === "video" ? "Video" : "Image"} · {m.size}</small>
-                            </span>
+                            {m.type === "video" ? <span className="ct-media-card-video"><Icon name="video" size={30} /></span> : <img src={thumbOf(m)} alt="" />}
+                            <span className="ct-media-card-text"><strong>{m.name}</strong><small>{m.type === "video" ? "Video" : "Picture"} · {m.size}</small></span>
                             {state.selected === m.id && <span className="ct-media-check"><Icon name="check" size={14} /></span>}
                         </button>
                     ))}
@@ -491,22 +953,22 @@ function MediaPicker({ state, media, onClose, onUpload }) {
     );
 }
 
+/* ------------------------------ history ------------------------------ */
+
 const ACTION_PILL = { CREATE: "warn", UPDATE: "info", PUBLISH: "dark", UNPUBLISH: "off", DELETE: "danger", RESTORE: "ok" };
 const ACTION_LABEL = { CREATE: "Created", UPDATE: "Updated", PUBLISH: "Published", UNPUBLISH: "Unpublished", DELETE: "Deleted", RESTORE: "Restored" };
 
 function HistoryPanel({ history }) {
     const [open, setOpen] = useState(null);
-
     return (
         <section className="ct-card">
             <header className="ct-card-head">
                 <div>
                     <span className="ct-card-no">History</span>
-                    <h2>Who changed contact and enquiries</h2>
-                    <p>Every add, update, status change, assignment, publish and delete is recorded. Entries cannot be edited.</p>
+                    <h2>Who changed what</h2>
+                    <p>Every change is recorded here. Entries cannot be edited. Click a row to see what changed.</p>
                 </div>
             </header>
-
             {history.length === 0 ? (
                 <p className="ct-empty">No history yet.</p>
             ) : (
@@ -517,22 +979,13 @@ function HistoryPanel({ history }) {
                             <li key={h.id}>
                                 <button type="button" className="ct-hist-row" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : h.id)} disabled={!h.changes?.length}>
                                     <span className="ct-avatar">{initialsOf(h.user)}</span>
-                                    <span className="ct-hist-text">
-                                        <strong>{h.user}</strong>
-                                        <small>{ACTION_LABEL[h.action] || h.action} <b>{h.label}</b></small>
-                                    </span>
+                                    <span className="ct-hist-text"><strong>{h.user}</strong><small>{ACTION_LABEL[h.action] || h.action} <b>{h.label}</b></small></span>
                                     <span className={`ct-pill is-${ACTION_PILL[h.action] || "info"}`}>{ACTION_LABEL[h.action] || h.action}</span>
                                     <span className="ct-hist-time" title={formatDate(h.at)}>{timeAgo(h.at)}</span>
                                 </button>
                                 {isOpen && h.changes?.length > 0 && (
                                     <div className="ct-diff">
-                                        {h.changes.map((c, i) => (
-                                            <div key={i}>
-                                                <span>{c.field}</span>
-                                                <del>{c.from}</del>
-                                                <ins>{c.to}</ins>
-                                            </div>
-                                        ))}
+                                        {h.changes.map((c, i) => <div key={i}><span>{c.field}</span><del>{c.from}</del><ins>{c.to}</ins></div>)}
                                     </div>
                                 )}
                             </li>
@@ -544,127 +997,657 @@ function HistoryPanel({ history }) {
     );
 }
 
-
 /* ====================================================================
-   EDITORS: contact persons, contact details
+   EDITORS  (each tab = one step, fields are grouped in foldable blocks)
 ==================================================================== */
 
-function ModuleHead({ no, title, text, aside }) {
-    return (
-        <header className="ct-card-head">
-            <div>
-                <span className="ct-card-no">Module {no} of 3</span>
-                <h2>{title}</h2>
-                <p>{text}</p>
-            </div>
-            {aside}
-        </header>
-    );
-}
-
-/* ---------- 1. Programme contact persons ---------- */
-function PersonsEditor() {
-    const { form, edit, catalog, errors } = useEd();
-    const list = form.persons;
-    const upd = (id, patch) => edit((d) => Object.assign(d.persons.find((p) => p.id === id), patch));
+function HeroEditor() {
+    const { form, setAt } = useEd();
+    const h = form.hero;
 
     return (
         <section className="ct-card">
-            <ModuleHead
-                no={1}
-                title="Programme contact persons"
-                text="The people visitors can contact about each programme. They appear on the Contact Us page in this order."
-                aside={<span className="ct-limit">{list.length} of {LIMITS.persons}</span>}
-            />
+            <ModuleHead no={1} title="Top banner" text="The big picture or video at the very top of the page, with a heading on top of it." />
+            <Tip>Click any box. The real page on the right scrolls to that spot and lights it up.</Tip>
 
-            <div className="ct-block">
-                <Orderable
-                    items={list}
-                    nameOf={(p) => p.name || "contact person"}
-                    onMove={(from, to) => edit((d) => { d.persons = moveIn(d.persons, from, to); })}
-                    onRemove={(i) => edit((d) => { d.persons.splice(i, 1); })}
-                    empty="No contact persons yet. Add the first one below."
-                >
-                    {(p) => (
+            <div className="ct-master">
+                <Switch path="hero.enabled" label="Show the top banner" hint="Turn this off if you do not want a banner at the top." />
+            </div>
+
+            {h.enabled ? (
+                <>
+                    <Block title="Words on the banner" text="A small line, the big heading and one short sentence." defaultOpen watch={["hero.eyebrow", "hero.heading", "hero.text"]} focus="hero.heading">
+                        <Bound path="hero.eyebrow" label="Small line above the heading (optional)" max={40} placeholder="Contact us" />
+                        <Bound path="hero.heading" label="Big heading" max={100} placeholder="Talk to the Perlis Airspace Sandbox team" />
+                        <Bound path="hero.text" label="Short sentence under the heading (optional)" max={240} rows={3} />
+                    </Block>
+
+                    <Block title="Background picture or video" text="Choose what appears behind the words." defaultOpen watch={["hero.imageId", "hero.videoId", "hero.posterId", "hero.alt", "hero.overlay"]} focus="hero.bgType">
+                        <ChoiceCards
+                            path="hero.bgType"
+                            label="What should be behind the words?"
+                            options={[
+                                { value: "image", label: "Picture", help: "One photo. Loads fast.", icon: "image" },
+                                { value: "video", label: "Video", help: "Short silent loop.", icon: "video" },
+                                { value: "color", label: "Plain colour", help: "No file needed.", icon: "square" },
+                            ]}
+                        />
+                        {h.bgType === "image" && (
+                            <>
+                                <MediaField path="hero.imageId" label="Background picture" accept="image" mediaId={h.imageId} onChange={(id) => setAt("hero.imageId", id)} hint="Tip: a wide landscape photo (at least 1600 pixels wide) looks best." />
+                                <Bound path="hero.alt" label="Describe the picture (for blind visitors)" max={120} placeholder="A drone flying over the sandbox site" />
+                            </>
+                        )}
+                        {h.bgType === "video" && (
+                            <>
+                                <MediaField path="hero.videoId" label="Background video" accept="video" mediaId={h.videoId} onChange={(id) => setAt("hero.videoId", id)} hint="It plays silently and repeats. Short videos (under 20 seconds) work best." />
+                                <MediaField path="hero.posterId" label="Cover picture (optional)" accept="image" mediaId={h.posterId} onChange={(id) => setAt("hero.posterId", id)} hint="Shown while the video loads and on phones that do not play it." />
+                            </>
+                        )}
+                        {h.bgType !== "color" && (
+                            <Slider path="hero.overlay" label="How dark should the shade be?" low="Brighter picture" high="Easier to read" hint="A darker shade makes the white words easier to read." />
+                        )}
+                    </Block>
+
+                    <Block title="Buttons on the banner" text="Up to two buttons under the words." aside={<Limit n={h.buttons.length} max={LIMITS.heroButtons} />} watch="hero.buttons" focus="hero.buttons">
+                        <ListEditor
+                            path="hero.buttons"
+                            nameOf={(b) => b.label || "button"}
+                            empty="No buttons. The banner shows only words."
+                            addLabel="Add a button"
+                            max={LIMITS.heroButtons}
+                            blank={() => ({ label: "", href: "#enquiry", style: "ghost" })}
+                            fields={(b) => (
+                                <div className="ct-grid-3">
+                                    <Bound path={`hero.buttons.${b.id}.label`} label="Text" max={30} />
+                                    <Bound path={`hero.buttons.${b.id}.href`} label="Where it goes" placeholder="#enquiry" hint="#enquiry, #visit, or a page like /opportunities" />
+                                    <BoundSelect path={`hero.buttons.${b.id}.style`} label="Look" options={BUTTON_STYLES} />
+                                </div>
+                            )}
+                        />
+                    </Block>
+                </>
+            ) : (
+                <p className="ct-empty">The top banner is hidden. Turn it on above to edit it.</p>
+            )}
+        </section>
+    );
+}
+
+function PageEditor() {
+    const { form } = useEd();
+    const sectionOptions = form.sections.map((s) => ({ value: s.id, label: s.label || s.id }));
+
+    return (
+        <section className="ct-card">
+            <ModuleHead no={2} title="Menu and extras" text="The page name, the menu at the top, the moving strip, the floating button and the banner at the bottom." />
+            <Tip>Open a group below to edit it. Click a box and the real page shows you where it is.</Tip>
+
+            <Block title="Page name" text="Shown in the browser tab and on Google." defaultOpen watch="page">
+                <Bound path="page.title" label="Page title" max={80} />
+                <Bound path="page.description" label="Short description" max={200} rows={2} />
+            </Block>
+
+            <Block title="Menu" text="Rename, reorder or hide the menu items." watch="sections">
+                <ListEditor
+                    path="sections"
+                    noRemove
+                    nameOf={(s) => s.label || s.id}
+                    fields={(s) => (
+                        <div className="ct-row-fields">
+                            <Bound path={`sections.${s.id}.label`} label="Menu label" max={30} />
+                            <div className="ct-field is-narrow">
+                                <div className="ct-field-top"><label>Part of the page</label></div>
+                                <span className="ct-tag-id">{SECTION_NAME[s.id]}</span>
+                            </div>
+                            <Switch path={`sections.${s.id}.visible`} label="Show" />
+                        </div>
+                    )}
+                />
+                <p className="ct-hint">Hidden parts disappear from the page and the menu. The page keeps its own layout order.</p>
+            </Block>
+
+            <Block title="Moving strip" text="Short messages that scroll under the menu." aside={<Limit n={form.ticker.length} max={LIMITS.ticker} />} watch="ticker">
+                <ListEditor
+                    path="ticker"
+                    nameOf={(t) => t.text || "ticker line"}
+                    empty="No lines. The strip is hidden."
+                    addLabel="Add a line"
+                    max={LIMITS.ticker}
+                    blank={() => ({ text: "" })}
+                    fields={(t) => <Bound path={`ticker.${t.id}.text`} label="Text" max={80} />}
+                />
+            </Block>
+
+            <Block title="Floating button" text="Follows the visitor while they scroll." watch="fab">
+                <Switch path="fab.enabled" label="Show the floating button" />
+                {form.fab.enabled && (
+                    <div className="ct-grid-2">
+                        <Bound path="fab.label" label="Button text" max={30} />
+                        <BoundSelect path="fab.go" label="Jumps to" options={sectionOptions} />
+                    </div>
+                )}
+            </Block>
+
+            <Block title="Bottom banner" text="The call-to-action at the very end." watch="closing">
+                <Switch path="closing.enabled" label="Show the bottom banner" />
+                {form.closing.enabled && (
+                    <>
+                        <Bound path="closing.heading" label="Heading" max={100} />
+                        <Bound path="closing.text" label="Text" max={220} rows={2} />
+                        <p className="ct-sub">Buttons <Limit n={form.closing.buttons.length} max={LIMITS.buttons} /></p>
+                        <ListEditor
+                            path="closing.buttons"
+                            nameOf={(b) => b.label || "button"}
+                            empty="No buttons."
+                            addLabel="Add a button"
+                            max={LIMITS.buttons}
+                            blank={() => ({ label: "", href: "", style: "ghost" })}
+                            fields={(b) => (
+                                <div className="ct-grid-3">
+                                    <Bound path={`closing.buttons.${b.id}.label`} label="Text" max={30} />
+                                    <Bound path={`closing.buttons.${b.id}.href`} label="Link" placeholder="/opportunities" />
+                                    <BoundSelect path={`closing.buttons.${b.id}.style`} label="Look" options={BUTTON_STYLES} />
+                                </div>
+                            )}
+                        />
+                    </>
+                )}
+            </Block>
+        </section>
+    );
+}
+
+function ReachEditor() {
+    const { form } = useEd();
+    const r = form.reach;
+    const areas = [...new Set(form.people.items.map((p) => p.area).filter(Boolean))];
+    const officeOptions = form.visit.offices.map((o) => ({ value: o.id, label: o.name || o.id }));
+    const topicOptions = form.enquiry.topics.map((t) => ({ value: t.label, label: t.label || "(unnamed topic)" }));
+    const statusOptions = [{ value: "", label: "Do not show it" }, ...form.visit.offices.filter((o) => o.hours).map((o) => ({ value: o.id, label: o.name }))];
+
+    return (
+        <section className="ct-card">
+            <ModuleHead no={3} title="Reach us" text="The first thing visitors see: how to call or write, and shortcuts to the right person." />
+
+            <Block title="Heading" defaultOpen watch={["reach.heading", "reach.lede"]} focus="reach.heading">
+                <Bound path="reach.heading" label="Heading" max={120} />
+                <Bound path="reach.lede" label="Intro text (optional)" max={240} rows={2} />
+            </Block>
+
+            <Block title="Open or closed card" text="Shows “Open now” or “Closed now” from the office hours." watch={["reach.statusOffice", "reach.statusLabel"]} focus="reach.statusOffice">
+                <div className="ct-grid-2">
+                    <BoundSelect path="reach.statusOffice" label="Which office?" options={statusOptions} hint="Only offices with opening hours can be used." />
+                    {r.statusOffice && <Bound path="reach.statusLabel" label="Card name" max={40} />}
+                </div>
+            </Block>
+
+            <Block title="Call or email us" text="Each one becomes a card with a button." aside={<Limit n={r.channels.length} max={LIMITS.channels} />} watch={["reach.channels", "reach.channelsTitle"]} focus="reach.channels">
+                <Bound path="reach.channelsTitle" label="Title above the cards" max={60} />
+                <ListEditor
+                    path="reach.channels"
+                    nameOf={(c) => c.label || "channel"}
+                    empty="Nothing here yet."
+                    addLabel="Add a way to reach you"
+                    max={LIMITS.channels}
+                    blank={() => ({ label: "", type: "email", value: "", note: "" })}
+                    fields={(c) => (
                         <div className="ct-stack">
                             <div className="ct-grid-2">
-                                <Field label="Full name" errorKey={`persons.${p.id}.name`} value={p.name} max={150} onChange={(v) => upd(p.id, { name: v })} />
-                                <Field label="Designation" errorKey={`persons.${p.id}.designation`} value={p.designation} max={150} onChange={(v) => upd(p.id, { designation: v })} />
+                                <Bound path={`reach.channels.${c.id}.label`} label="Name" max={50} placeholder="General enquiries" />
+                                <BoundSelect path={`reach.channels.${c.id}.type`} label="Kind" options={CHANNEL_TYPES} />
                             </div>
                             <div className="ct-grid-2">
-                                <Field label="Email" type="email" errorKey={`persons.${p.id}.email`} value={p.email} placeholder="name@example.my" onChange={(v) => upd(p.id, { email: v })} />
-                                <Field label="Phone" type="tel" errorKey={`persons.${p.id}.phone`} value={p.phone} placeholder="+60 4-979 0000" onChange={(v) => upd(p.id, { phone: v })} />
+                                <Bound path={`reach.channels.${c.id}.value`} label={c.type === "email" ? "Email address" : "Phone number"} type={c.type === "email" ? "email" : "tel"} placeholder={c.type === "email" ? "info@example.my" : "+60 4-979 0000"} />
+                                <Bound path={`reach.channels.${c.id}.note`} label="Short note" max={80} placeholder="Replies within 2 working days" />
                             </div>
-                            <div className={`ct-field ${errors[`persons.${p.id}.programme`] ? "has-error" : ""}`}>
-                                <div className="ct-field-top"><label htmlFor={`pr-${p.id}`}>Contact for</label></div>
-                                <select id={`pr-${p.id}`} className="ct-input" value={p.programmeId ?? ""} onChange={(e) => upd(p.id, { programmeId: e.target.value ? Number(e.target.value) : null })}>
-                                    <option value="">All programmes (general contact)</option>
-                                    {catalog.programmes.map((g) => <option key={g.id} value={g.id}>{g.title}</option>)}
-                                </select>
-                                <p className="ct-hint">Linking a programme shows this person on that programme’s page too.</p>
-                            </div>
-                            <MediaField label="Photo" accept="image" mediaId={p.mediaId} onChange={(id) => upd(p.id, { mediaId: id })} hint="Optional. A square portrait works best." />
                         </div>
                     )}
-                </Orderable>
-                <AddButton disabled={list.length >= LIMITS.persons} onClick={() => edit((d) => { d.persons.push({ id: uid(), name: "", designation: "", email: "", phone: "", programmeId: null, mediaId: null }); })}>Add contact person</AddButton>
-            </div>
+                />
+            </Block>
+
+            <Block title="“Not sure who to ask?” shortcuts" text="Each one sends the visitor to the right place." aside={<Limit n={r.routes.length} max={LIMITS.routes} />} watch={["reach.routes", "reach.routesTitle"]} focus="reach.routes">
+                <Bound path="reach.routesTitle" label="Title" max={60} />
+                <ListEditor
+                    path="reach.routes"
+                    nameOf={(x) => x.title || "shortcut"}
+                    empty="No shortcuts. The list is hidden."
+                    addLabel="Add a shortcut"
+                    max={LIMITS.routes}
+                    blank={() => ({ title: "", text: "", go: "enquiry", area: "", topic: "", office: "", href: "" })}
+                    fields={(x) => (
+                        <div className="ct-stack">
+                            <div className="ct-grid-2">
+                                <Bound path={`reach.routes.${x.id}.title`} label="Title" max={60} placeholder="Request a test slot" />
+                                <Bound path={`reach.routes.${x.id}.text`} label="Hint (optional)" max={100} />
+                            </div>
+                            <div className="ct-grid-2">
+                                <BoundSelect path={`reach.routes.${x.id}.go`} label="What happens on click?" options={ROUTE_GO} />
+                                {x.go === "people" && <Bound path={`reach.routes.${x.id}.area`} label="Area" list="ct-areas" max={40} hint="Use an area from the People step." />}
+                                {x.go === "enquiry" && <BoundSelect path={`reach.routes.${x.id}.topic`} label="Topic" options={[{ value: "", label: "Choose a topic" }, ...topicOptions]} />}
+                                {x.go === "visit" && <BoundSelect path={`reach.routes.${x.id}.office`} label="Office" options={[{ value: "", label: "Choose an office" }, ...officeOptions]} />}
+                                {x.go === "link" && <Bound path={`reach.routes.${x.id}.href`} label="Link" placeholder="/opportunities" />}
+                            </div>
+                        </div>
+                    )}
+                />
+                <datalist id="ct-areas">{areas.map((a) => <option key={a} value={a} />)}</datalist>
+            </Block>
+
+            <Block title="Social links" text="Remove all of them to hide “Follow us”." aside={<Limit n={r.social.length} max={LIMITS.social} />} watch="reach.social" focus="reach.social">
+                <ListEditor
+                    path="reach.social"
+                    nameOf={(s) => s.name || "social link"}
+                    empty="No social links."
+                    addLabel="Add a social link"
+                    max={LIMITS.social}
+                    blank={() => ({ name: "", url: "" })}
+                    fields={(s) => (
+                        <div className="ct-grid-2">
+                            <Bound path={`reach.social.${s.id}.name`} label="Name" max={30} placeholder="LinkedIn" />
+                            <Bound path={`reach.social.${s.id}.url`} label="Link" placeholder="https://" />
+                        </div>
+                    )}
+                />
+            </Block>
         </section>
     );
 }
 
-/* ---------- 2. Official email, phone, address, hours ---------- */
-function DetailsEditor() {
-    const { form, edit } = useEd();
-    const d0 = form.details;
-    const set = (patch) => edit((d) => Object.assign(d.details, patch));
+function PeopleEditor() {
+    const { form, edit, focusOn } = useEd();
+    const list = form.people.items;
+    const areas = [...new Set(list.map((p) => p.area).filter(Boolean))];
+    const upd = (id, patch) => edit((d) => Object.assign(d.people.items.find((p) => p.id === id), patch));
 
     return (
         <section className="ct-card">
-            <ModuleHead no={2} title="Email, phone, address, hours" text="The official details shown on the Contact Us page and in the website footer." />
+            <ModuleHead no={4} title="People" text="Who visitors can contact. Each area becomes a filter button on the page." aside={<Limit n={list.length} max={LIMITS.people} />} />
 
-            <div className="ct-block">
-                <BlockHead title="Official contact details" />
+            <Block title="Section text" defaultOpen watch={["people.heading", "people.lede", "people.searchPlaceholder"]} focus="people.heading">
+                <Bound path="people.heading" label="Heading" max={120} />
                 <div className="ct-grid-2">
-                    <Field label="Official email" type="email" errorKey="details.email" value={d0.email} placeholder="info@example.my" onChange={(v) => set({ email: v })} />
-                    <Field label="Official phone" type="tel" errorKey="details.phone" value={d0.phone} placeholder="+60 4-979 0000" onChange={(v) => set({ phone: v })} />
+                    <Bound path="people.lede" label="Intro text (optional)" max={240} rows={2} />
+                    <Bound path="people.searchPlaceholder" label="Search box hint" max={60} />
                 </div>
-                <Field label="Address" errorKey="details.address" value={d0.address} max={300} rows={3} onChange={(v) => set({ address: v })} />
-            </div>
+            </Block>
 
-            <div className="ct-block">
-                <BlockHead title="Office hours" text="One row per group of days." aside={<span className="ct-limit">{d0.hours.length} of {LIMITS.hours}</span>} />
-                <Orderable
-                    items={d0.hours}
-                    nameOf={(h) => h.days || "hours row"}
-                    onMove={(from, to) => edit((d) => { d.details.hours = moveIn(d.details.hours, from, to); })}
-                    onRemove={(i) => edit((d) => { d.details.hours.splice(i, 1); })}
-                    empty="No office hours yet."
-                >
-                    {(h) => (
-                        <div className="ct-row-fields">
-                            <Field label="Days" errorKey={`details.hours.${h.id}.days`} value={h.days} max={60} placeholder="Monday to Thursday" onChange={(v) => edit((d) => { d.details.hours.find((x) => x.id === h.id).days = v; })} />
-                            <Field label="Hours" errorKey={`details.hours.${h.id}.hours`} value={h.hours} max={80} placeholder="8.00 am to 5.00 pm, or Closed" onChange={(v) => edit((d) => { d.details.hours.find((x) => x.id === h.id).hours = v; })} />
+            <Block title="Contact persons" text={`${areas.length} area${areas.length === 1 ? "" : "s"} in use`} defaultOpen watch="people.items" focus="people.items">
+                <ListEditor
+                    path="people.items"
+                    nameOf={(p) => p.name || "contact person"}
+                    empty="No one yet. Add the first person below."
+                    fields={(p) => (
+                        <div className="ct-stack">
+                            <div className="ct-grid-2">
+                                <Bound path={`people.items.${p.id}.name`} label="Full name" max={150} />
+                                <Bound path={`people.items.${p.id}.role`} label="Job title" max={150} placeholder="Testing and Operations Lead" />
+                            </div>
+                            <div className="ct-grid-2">
+                                <Bound path={`people.items.${p.id}.area`} label="Area" list="ct-people-areas" max={40} hint="Type a new word to make a new filter button." />
+                                <Bound path={`people.items.${p.id}.focus`} label="Can help with" max={160} placeholder="Test requests, scheduling and site access" />
+                            </div>
+                            <div className="ct-grid-2">
+                                <Bound path={`people.items.${p.id}.email`} label="Email" type="email" placeholder="name@example.my" />
+                                <Bound path={`people.items.${p.id}.phone`} label="Phone" type="tel" placeholder="+60 4-979 0000" />
+                            </div>
+                            <MediaField path={`people.items.${p.id}.mediaId`} label="Photo" accept="image" mediaId={p.mediaId} onChange={(id) => upd(p.id, { mediaId: id })} hint="Optional. Without a photo the card shows initials." />
                         </div>
                     )}
-                </Orderable>
-                <ErrorLine errorKey="details.hours" />
-                <AddButton disabled={d0.hours.length >= LIMITS.hours} onClick={() => edit((d) => { d.details.hours.push({ id: uid(), days: "", hours: "" }); })}>Add office hours row</AddButton>
-            </div>
+                />
+                <datalist id="ct-people-areas">{areas.map((a) => <option key={a} value={a} />)}</datalist>
+                <AddButton
+                    disabled={list.length >= LIMITS.people}
+                    onClick={() => { const item = { id: uid(), name: "", role: "", area: areas[0] || "", focus: "", email: "", phone: "", mediaId: null }; edit((d) => { d.people.items.push(item); }); focusOn(`people.items.${item.id}`); }}
+                >
+                    Add a person
+                </AddButton>
+            </Block>
+        </section>
+    );
+}
 
-            <div className="ct-block">
-                <BlockHead title="Where new enquiries go" text="Not shown to visitors." />
-                <Field label="Notification email" type="email" errorKey="details.notifyEmail" value={d0.notifyEmail} placeholder="enquiries@example.my" onChange={(v) => set({ notifyEmail: v })} hint="Every new enquiry from the Contact Us form is also emailed here." />
-            </div>
+function EnquiryEditor() {
+    const { form } = useEd();
+    const q = form.enquiry;
+
+    return (
+        <section className="ct-card">
+            <ModuleHead no={5} title="Enquiry form" text="The form visitors fill in, where each topic is sent, and what they read afterwards." />
+
+            <Block title="Heading" defaultOpen watch={["enquiry.heading", "enquiry.lede"]} focus="enquiry.heading">
+                <Bound path="enquiry.heading" label="Heading" max={120} />
+                <Bound path="enquiry.lede" label="Intro text (optional)" max={240} rows={2} />
+            </Block>
+
+            <Block title="Topics" text="Visitors pick one. Each topic has its own email." aside={<Limit n={q.topics.length} max={LIMITS.topics} />} watch={["enquiry.topics", "enquiry.topicsTitle"]} focus="enquiry.topics">
+                <Bound path="enquiry.topicsTitle" label="Question above the topics" max={60} />
+                <ListEditor
+                    path="enquiry.topics"
+                    nameOf={(t) => t.label || "topic"}
+                    empty="No topics yet."
+                    addLabel="Add a topic"
+                    max={LIMITS.topics}
+                    blank={() => ({ label: "", email: q.fallbackEmail })}
+                    fields={(t) => (
+                        <div className="ct-grid-2">
+                            <Bound path={`enquiry.topics.${t.id}.label`} label="Topic" max={40} placeholder="Testing and trials" />
+                            <Bound path={`enquiry.topics.${t.id}.email`} label="Send to this email" type="email" placeholder="testing@example.my" />
+                        </div>
+                    )}
+                />
+            </Block>
+
+            <Block title="Where messages go" text="Visitors do not see this." watch={["enquiry.notifyEmail", "enquiry.fallbackEmail", "enquiry.messageMax"]} focus="enquiry.notifyEmail">
+                <div className="ct-grid-2">
+                    <Bound path="enquiry.notifyEmail" label="Notification email" type="email" hint="Every new enquiry is also emailed here." />
+                    <Bound path="enquiry.fallbackEmail" label="Backup email" type="email" hint="Used when a topic has no email." />
+                </div>
+                <Bound path="enquiry.messageMax" label="Longest message (characters)" type="number" className="is-narrow-field" hint="Shown as a counter under the message box." />
+            </Block>
+
+            <Block title="Words on the form" watch={["enquiry.consent", "enquiry.button"]} focus="enquiry.consent">
+                <Bound path="enquiry.consent" label="Consent checkbox text" max={200} rows={2} />
+                <Bound path="enquiry.button" label="Send button text" max={30} />
+            </Block>
+
+            <Block title="After sending" text="What visitors read when it works or fails." watch={["enquiry.successTitle", "enquiry.successText", "enquiry.successAgain", "enquiry.fail"]} focus="enquiry.successTitle">
+                <div className="ct-grid-2">
+                    <Bound path="enquiry.successTitle" label="Success title" max={60} />
+                    <Bound path="enquiry.successAgain" label="“Send another” button" max={40} />
+                </div>
+                <Bound path="enquiry.successText" label="Success text" max={200} rows={2} />
+                <Bound path="enquiry.fail" label="Error text" max={200} rows={2} />
+            </Block>
+
+            <Block title="What happens next" text="The dark box beside the form." aside={<Limit n={q.next.steps.length} max={LIMITS.steps} />} watch="enquiry.next" focus="enquiry.next">
+                <Bound path="enquiry.next.title" label="Box title" max={60} />
+                <ListEditor
+                    path="enquiry.next.steps"
+                    nameOf={(s) => s.title || "step"}
+                    empty="No steps."
+                    addLabel="Add a step"
+                    max={LIMITS.steps}
+                    blank={() => ({ title: "", text: "" })}
+                    fields={(s) => (
+                        <div className="ct-grid-2">
+                            <Bound path={`enquiry.next.steps.${s.id}.title`} label="Step title" max={50} />
+                            <Bound path={`enquiry.next.steps.${s.id}.text`} label="Description" max={120} />
+                        </div>
+                    )}
+                />
+                <Bound path="enquiry.next.note" label="Note under the steps (optional)" max={200} rows={2} />
+            </Block>
+        </section>
+    );
+}
+
+function HoursGrid({ office }) {
+    const { setAt, errors, focusOn } = useEd();
+    const base = `visit.offices.${office.id}.hours`;
+
+    return (
+        <div className="ct-hours-grid">
+            {office.hours.map((h, i) => {
+                const closed = h.open === null && h.close === null;
+                const key = `${base}.${i}`;
+                return (
+                    <div key={h.day} className={`ct-hours-row ${errors[key] ? "has-error" : ""}`}>
+                        <strong>{h.day}</strong>
+                        <label className="ct-switch-row">
+                            <Toggle checked={!closed} label={`${h.day} open`} onFocus={() => focusOn(key)} onChange={(on) => { setAt(`${key}.open`, on ? "08:00" : null); setAt(`${key}.close`, on ? "17:00" : null); focusOn(key); }} />
+                            <span>{closed ? "Closed" : "Open"}</span>
+                        </label>
+                        {!closed && (
+                            <>
+                                <input type="time" className="ct-input" aria-label={`${h.day} opens`} value={h.open || ""} onFocus={() => focusOn(key)} onClick={() => focusOn(key)} onChange={(e) => setAt(`${key}.open`, e.target.value)} />
+                                <span className="ct-to">to</span>
+                                <input type="time" className="ct-input" aria-label={`${h.day} closes`} value={h.close || ""} onFocus={() => focusOn(key)} onClick={() => focusOn(key)} onChange={(e) => setAt(`${key}.close`, e.target.value)} />
+                            </>
+                        )}
+                        {errors[key] && <p className="ct-error" role="alert"><Icon name="alert" size={13} /> {errors[key]}</p>}
+                    </div>
+                );
+            })}
+        </div>
+    );
+}
+
+function VisitEditor() {
+    const { form, setAt, focusOn } = useEd();
+    const v = form.visit;
+
+    return (
+        <section className="ct-card">
+            <ModuleHead no={6} title="Visit us" text="Office addresses, opening hours and the map." />
+
+            <Block title="Section text" defaultOpen watch={["visit.heading", "visit.lede", "visit.timeZone"]} focus="visit.heading">
+                <Bound path="visit.heading" label="Heading" max={120} />
+                <Bound path="visit.lede" label="Intro text (optional)" max={280} rows={2} />
+                <Bound path="visit.timeZone" label="Time zone" placeholder="Asia/Kuala_Lumpur" hint="“Open now” uses this time zone, whatever the visitor’s device says." />
+            </Block>
+
+            <Block title="Offices" text="With more than one office, visitors switch with tabs." aside={<Limit n={v.offices.length} max={LIMITS.offices} />} defaultOpen watch="visit.offices" focus="visit.offices">
+                <ListEditor
+                    path="visit.offices"
+                    nameOf={(o) => o.name || "office"}
+                    empty="No offices yet."
+                    addLabel="Add an office"
+                    max={LIMITS.offices}
+                    blank={() => ({ name: "", tag: "", lines: [""], mapQuery: "", hours: defaultHours(), hoursNote: "" })}
+                    fields={(o) => {
+                        const k = `visit.offices.${o.id}`;
+                        return (
+                            <div className="ct-stack">
+                                <div className="ct-grid-2">
+                                    <Bound path={`${k}.name`} label="Office name" max={60} placeholder="Programme Office" />
+                                    <Bound path={`${k}.tag`} label="Small label (optional)" max={30} placeholder="Main office" />
+                                </div>
+                                <Field label="Address" errorKey={`${k}.lines`} rows={4} value={o.lines.join("\n")} onChange={(t) => setAt(`${k}.lines`, t.split("\n"))} hint="One line per row." />
+                                <Bound path={`${k}.mapQuery`} label="Map search words" max={160} placeholder="Universiti Malaysia Perlis Pauh Putra Arau" hint="What Google Maps looks for. Used for the map and directions." />
+                                <label className="ct-switch-row">
+                                    <Toggle checked={!o.hours} label="By appointment only" onFocus={() => focusOn(`${k}.hours`)} onChange={(on) => { setAt(`${k}.hours`, on ? null : defaultHours()); focusOn(`${k}.hours`); }} />
+                                    <span>By appointment only (no opening hours)</span>
+                                </label>
+                                {o.hours && <HoursGrid office={o} />}
+                                <Bound path={`${k}.hoursNote`} label="Note under the hours (optional)" max={200} rows={2} placeholder="Closed on public holidays." />
+                            </div>
+                        );
+                    }}
+                />
+            </Block>
+
+            <Block title="Getting here" text="Short travel tips under the map." aside={<Limit n={v.getting.items.length} max={LIMITS.getting} />} watch="visit.getting" focus="visit.getting">
+                <Bound path="visit.getting.title" label="Title" max={60} />
+                <ListEditor
+                    path="visit.getting.items"
+                    nameOf={(g) => g.title || "tip"}
+                    empty="No tips."
+                    addLabel="Add a tip"
+                    max={LIMITS.getting}
+                    blank={() => ({ title: "", text: "" })}
+                    fields={(g) => (
+                        <div className="ct-grid-2">
+                            <Bound path={`visit.getting.items.${g.id}.title`} label="Title" max={40} placeholder="By road" />
+                            <Bound path={`visit.getting.items.${g.id}.text`} label="Text" max={140} />
+                        </div>
+                    )}
+                />
+            </Block>
         </section>
     );
 }
 
 /* ====================================================================
-   3. GENERAL ENQUIRY INBOX
+   REAL-SITE PREVIEW  (right side)
+   The public Contact page runs inside a frame. Typing sends the draft to it
+   (postMessage). Clicking a box scrolls the frame and lights up the spot directly,
+   because the frame is on the same site.
 ==================================================================== */
 
-const dateTime = (iso) => formatDate(iso);
+function SitePreview({ form, media, focusReq, dirty, previewUrl, siteUrl, wide, onWide, pane }) {
+    const [device, setDevice] = useState("desktop");
+    const [ready, setReady] = useState(false); // the page said "psb-ready"
+    const [loaded, setLoaded] = useState(false); // the frame finished loading
+    const [slow, setSlow] = useState(false);
+    const [reload, setReload] = useState(0);
+    const [box, setBox] = useState({ w: 0, h: 0 });
+    const boxRef = useRef(null);
+    const frameRef = useRef(null);
+    const formRef = useRef(form);
+    formRef.current = form;
+    const ctl = useRef({ timers: [], ro: null });
+
+    const src = `${siteUrl}${siteUrl.includes("?") ? "&" : "?"}${PREVIEW.param}=${PREVIEW.value}`;
+
+    const post = useCallback((msg) => {
+        try { frameRef.current?.contentWindow?.postMessage(msg, window.location.origin); } catch { /* the page is not ready */ }
+    }, []);
+
+    const stopFocus = useCallback(() => {
+        ctl.current.timers.forEach(clearTimeout);
+        ctl.current.timers = [];
+        if (ctl.current.ro) { ctl.current.ro.disconnect(); ctl.current.ro = null; }
+    }, []);
+
+    /* scroll the real page to the spot and light it up */
+    const runFocus = useCallback((spec) => {
+        stopFocus();
+        const frame = frameRef.current;
+        let win;
+        let doc;
+        try {
+            win = frame?.contentWindow;
+            doc = frame?.contentDocument;
+            if (!win || !doc || !doc.body) return;
+        } catch {
+            /* the frame is on another origin: ask the page to do it itself */
+            post({ type: "psb-focus", ...spec });
+            return;
+        }
+
+        const later = (fn, ms) => { ctl.current.timers.push(setTimeout(fn, ms)); };
+        prepareFrame(doc, win, spec);
+
+        let tries = 0;
+        const attempt = () => {
+            openDetailsInFrame(doc, spec.open);
+            const el = findInFrame(doc, spec);
+            if (!el) {
+                if (++tries < 20) later(attempt, 75); // wait for the page to draw it (about 1.5 s)
+                else doc.getElementById(BOX_ID)?.classList.remove("is-on");
+                return;
+            }
+            scrollFrameTo(win, el);
+            placeFrameBox(doc, win, el, spec.label);
+
+            /* keep the frame on the element while the layout settles or the draft re-renders */
+            const refresh = () => { if (doc.contains(el)) placeFrameBox(doc, win, el, spec.label); };
+            later(refresh, 350);
+            later(refresh, 800);
+            if (win.ResizeObserver) {
+                const ro = new win.ResizeObserver(refresh);
+                ro.observe(doc.body);
+                ro.observe(el);
+                ctl.current.ro = ro;
+            }
+        };
+        later(attempt, 60);
+    }, [post, stopFocus]);
+
+    /* measure the space we have, so the real page can be shrunk to fit */
+    useEffect(() => {
+        const el = boxRef.current;
+        if (!el || typeof ResizeObserver === "undefined") return undefined;
+        const ro = new ResizeObserver(([entry]) => setBox({ w: entry.contentRect.width, h: entry.contentRect.height }));
+        ro.observe(el);
+        return () => ro.disconnect();
+    }, []);
+
+    /* the page tells us when it is ready */
+    useEffect(() => {
+        const onMsg = (e) => { if (e.source === frameRef.current?.contentWindow && e.data?.type === "psb-ready") setReady(true); };
+        window.addEventListener("message", onMsg);
+        return () => window.removeEventListener("message", onMsg);
+    }, []);
+
+    useEffect(() => {
+        setReady(false);
+        setLoaded(false);
+        setSlow(false);
+        stopFocus();
+        const t = setTimeout(() => setSlow(true), 7000);
+        return () => clearTimeout(t);
+    }, [reload, src, stopFocus]);
+
+    useEffect(() => stopFocus, [stopFocus]);
+
+    /* send everything you type */
+    useEffect(() => {
+        if (!ready) return undefined;
+        const t = setTimeout(() => post({ type: "psb-draft", content: form, media }), 120);
+        return () => clearTimeout(t);
+    }, [form, media, ready, post]);
+
+    /* scroll to and light up what you clicked (also when you switch from Edit to Preview on small screens) */
+    useEffect(() => {
+        if (!(ready || loaded) || !focusReq) return undefined;
+        if (pane === "edit" && window.matchMedia("(max-width: 1180px)").matches) return undefined; // the preview is hidden
+        const t = setTimeout(() => runFocus(focusFor(focusReq.path, formRef.current)), 220);
+        return () => clearTimeout(t);
+    }, [focusReq, ready, loaded, pane, runFocus]);
+
+    const designW = device === "mobile" ? 390 : 1120;
+    const scale = box.w ? Math.min(1, box.w / designW) : 0.45;
+    const frameH = box.h ? box.h / scale : 800;
+
+    return (
+        <aside className="ct-previewcol" aria-label="Preview of the real Contact page">
+            <div className="ct-pvhead">
+                <div>
+                    <strong>The real Contact page</strong>
+                    <small>{dirty ? "Showing your unsaved changes" : "Matches your saved draft"}</small>
+                </div>
+                <div className="ct-pvtools">
+                    <div className="ct-seg" role="group" aria-label="Screen size">
+                        <button type="button" className={device === "desktop" ? "is-on" : ""} onClick={() => setDevice("desktop")}><Icon name="desktop" size={15} /> Computer</button>
+                        <button type="button" className={device === "mobile" ? "is-on" : ""} onClick={() => setDevice("mobile")}><Icon name="mobile" size={15} /> Phone</button>
+                    </div>
+                    <button type="button" className="ct-iconbtn" aria-label="Bigger preview" title={wide ? "Smaller preview" : "Bigger preview"} onClick={onWide}><Icon name="expand" size={15} /></button>
+                    <button type="button" className="ct-iconbtn" aria-label="Reload preview" title="Reload preview" onClick={() => setReload((n) => n + 1)}><Icon name="refresh" size={15} /></button>
+                    <a className="ct-iconbtn" href={previewUrl || siteUrl} target="_blank" rel="noreferrer" aria-label="Open the page in a new tab" title="Open the page in a new tab"><Icon name="external" size={15} /></a>
+                </div>
+            </div>
+
+            <p className="ct-looking"><Icon name="target" size={15} /> {focusReq ? <>Showing: <b>{describe(focusReq.path)}</b></> : "Click any box on the left to see where it is on the page."}</p>
+
+            <div className="ct-site" ref={boxRef}>
+                <div className="ct-site-clip" style={{ width: designW * scale, height: box.h || "100%" }}>
+                    <iframe
+                        key={reload}
+                        ref={frameRef}
+                        className="ct-site-frame"
+                        title="Contact page preview"
+                        src={src}
+                        onLoad={() => setLoaded(true)}
+                        style={{ width: designW, height: frameH, transform: `scale(${scale})` }}
+                    />
+                </div>
+                {!ready && !loaded && !slow && <div className="ct-site-load"><span className="ct-spinner" aria-hidden="true" />Opening the real Contact page…</div>}
+                {!ready && !loaded && slow && (
+                    <div className="ct-site-help" role="alert">
+                        <strong>The Contact page did not answer.</strong>
+                        <span>Check that the page exists at <code>{siteUrl}</code> and that Contact.jsx calls <code>connectPreview</code>. Then press Reload.</span>
+                    </div>
+                )}
+            </div>
+        </aside>
+    );
+}
+
+/* ====================================================================
+   ENQUIRY INBOX
+==================================================================== */
 
 function StatusPill({ status }) {
     const s = STATUS[status] || { label: status, tone: "info" };
@@ -673,8 +1656,8 @@ function StatusPill({ status }) {
 
 function downloadCsv(rows, admins) {
     const nameOf = (id) => admins.find((a) => a.id === id)?.name || "";
-    const head = ["Reference", "Received", "Type", "Status", "Name", "Email", "Organisation", "Subject", "Message", "Assigned to", "Handled"];
-    const lines = rows.map((e) => [e.reference, new Date(e.createdAt).toISOString(), TYPE_LABEL[e.type] || e.type, STATUS[e.status]?.label || e.status, e.senderName, e.senderEmail, e.organisation, e.subject, e.message, nameOf(e.assignedTo), e.handledAt ? new Date(e.handledAt).toISOString() : ""]);
+    const head = ["Reference", "Received", "Topic", "Status", "Name", "Email", "Phone", "Organisation", "Subject", "Message", "Assigned to", "Handled"];
+    const lines = rows.map((e) => [e.reference, new Date(e.createdAt).toISOString(), e.topic, STATUS[e.status]?.label || e.status, e.senderName, e.senderEmail, e.phone, e.organisation, e.subject, e.message, nameOf(e.assignedTo), e.handledAt ? new Date(e.handledAt).toISOString() : ""]);
     const csv = [head, ...lines].map((r) => r.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n");
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
     const a = document.createElement("a");
@@ -684,7 +1667,6 @@ function downloadCsv(rows, admins) {
     URL.revokeObjectURL(url);
 }
 
-/* The enquiry opens in a side panel: read, assign, change status, reply, delete */
 function EnquiryDrawer({ item, index, total, admins, onClose, onPrev, onNext, onPatch, onDelete }) {
     useEffect(() => {
         const onKey = (e) => {
@@ -712,37 +1694,31 @@ function EnquiryDrawer({ item, index, total, admins, onClose, onPrev, onNext, on
                 </header>
 
                 <div className="ct-drawer-body">
-                    <div className="ct-drawer-title">
-                        <StatusPill status={item.status} />
-                        <span className="ct-ref">{item.reference}</span>
-                    </div>
+                    <div className="ct-drawer-title"><StatusPill status={item.status} /><span className="ct-ref">{item.reference}</span></div>
                     <h2 id="ct-enq-title">{item.subject}</h2>
 
                     <dl className="ct-meta">
                         <div><dt>From</dt><dd>{item.senderName}</dd></div>
                         <div><dt>Email</dt><dd><a href={`mailto:${item.senderEmail}`}>{item.senderEmail}</a></dd></div>
+                        <div><dt>Phone</dt><dd>{item.phone ? <a href={`tel:${item.phone.replace(/[^\d+]/g, "")}`}>{item.phone}</a> : "Not given"}</dd></div>
                         <div><dt>Organisation</dt><dd>{item.organisation || "Not given"}</dd></div>
-                        <div><dt>Type</dt><dd>{TYPE_LABEL[item.type] || item.type}</dd></div>
-                        <div><dt>Received</dt><dd>{dateTime(item.createdAt)}</dd></div>
-                        <div><dt>Handled</dt><dd>{item.handledAt ? dateTime(item.handledAt) : "Not yet"}</dd></div>
+                        <div><dt>Topic</dt><dd>{item.topic}</dd></div>
+                        <div><dt>Received</dt><dd>{formatDate(item.createdAt)}</dd></div>
                     </dl>
 
-                    <div className="ct-message">
-                        <h3>Message</h3>
-                        <p>{item.message}</p>
-                    </div>
+                    <div className="ct-message"><h3>Message</h3><p>{item.message}</p></div>
 
                     <div className="ct-controls">
                         <div className="ct-field">
                             <div className="ct-field-top"><label htmlFor="ct-st">Status</label></div>
                             <select id="ct-st" className="ct-input" value={item.status} onChange={(e) => onPatch(item.id, { status: e.target.value })}>
-                                {Object.entries(STATUS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+                                {Object.entries(STATUS).map(([k, s]) => <option key={k} value={k}>{s.label}</option>)}
                             </select>
                         </div>
                         <div className="ct-field">
-                            <div className="ct-field-top"><label htmlFor="ct-as">Assigned to</label></div>
+                            <div className="ct-field-top"><label htmlFor="ct-as">Who is handling it?</label></div>
                             <select id="ct-as" className="ct-input" value={item.assignedTo ?? ""} onChange={(e) => onPatch(item.id, { assignedTo: e.target.value ? Number(e.target.value) : null })}>
-                                <option value="">Unassigned</option>
+                                <option value="">Nobody yet</option>
                                 {admins.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                             </select>
                         </div>
@@ -762,10 +1738,10 @@ function EnquiryDrawer({ item, index, total, admins, onClose, onPrev, onNext, on
     );
 }
 
-function InboxPanel({ enquiries, admins, onPatch, onBulk, onDelete }) {
+function InboxPanel({ enquiries, admins, topicNames, onPatch, onBulk, onDelete }) {
     const [query, setQuery] = useState("");
     const [status, setStatus] = useState("all");
-    const [type, setType] = useState("all");
+    const [topic, setTopic] = useState("all");
     const [assigned, setAssigned] = useState("all");
     const [sort, setSort] = useState("newest");
     const [page, setPage] = useState(1);
@@ -774,37 +1750,35 @@ function InboxPanel({ enquiries, admins, onPatch, onBulk, onDelete }) {
 
     const nameOf = (id) => admins.find((a) => a.id === id)?.name;
     const counts = useMemo(() => Object.fromEntries(Object.keys(STATUS).map((k) => [k, enquiries.filter((e) => e.status === k).length])), [enquiries]);
-    const types = useMemo(() => [...new Set(["general", "programme", ...enquiries.map((e) => e.type)])], [enquiries]);
+    const topics = useMemo(() => [...new Set([...topicNames, ...enquiries.map((e) => e.topic)].filter(Boolean))], [topicNames, enquiries]);
 
     const filtered = useMemo(() => {
         const q = query.trim().toLowerCase();
         const order = { new: 0, in_progress: 1, replied: 2, closed: 3 };
         const list = enquiries.filter((e) => {
             if (status !== "all" && e.status !== status) return false;
-            if (type !== "all" && e.type !== type) return false;
+            if (topic !== "all" && e.topic !== topic) return false;
             if (assigned === "unassigned" && e.assignedTo) return false;
             if (assigned !== "all" && assigned !== "unassigned" && e.assignedTo !== Number(assigned)) return false;
             if (!q) return true;
-            return [e.subject, e.senderName, e.senderEmail, e.organisation, e.message, e.reference].some((v) => (v || "").toLowerCase().includes(q));
+            return [e.subject, e.senderName, e.senderEmail, e.phone, e.organisation, e.message, e.reference].some((x) => (x || "").toLowerCase().includes(q));
         });
         const t = (e) => new Date(e.createdAt).getTime();
         return list.sort((a, b) => (sort === "oldest" ? t(a) - t(b) : sort === "status" ? order[a.status] - order[b.status] || t(b) - t(a) : t(b) - t(a)));
-    }, [enquiries, query, status, type, assigned, sort]);
+    }, [enquiries, query, status, topic, assigned, sort]);
 
     const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
     const current = Math.min(page, pages);
     const rows = filtered.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE);
-    const filtersActive = query || status !== "all" || type !== "all" || assigned !== "all";
+    const filtersActive = query || status !== "all" || topic !== "all" || assigned !== "all";
 
-    const alive = new Set(enquiries.map((e) => e.id));
-    const chosen = enquiries.filter((e) => selected.has(e.id) && alive.has(e.id));
+    const chosen = enquiries.filter((e) => selected.has(e.id));
     const allOnPage = rows.length > 0 && rows.every((r) => selected.has(r.id));
     const someOnPage = rows.some((r) => selected.has(r.id));
-
     const openIndex = filtered.findIndex((e) => e.id === openId);
     const openItem = openIndex >= 0 ? filtered[openIndex] : null;
 
-    const reset = () => { setQuery(""); setStatus("all"); setType("all"); setAssigned("all"); setPage(1); };
+    const reset = () => { setQuery(""); setStatus("all"); setTopic("all"); setAssigned("all"); setPage(1); };
     const change = (setter) => (e) => { setter(e.target.value); setPage(1); };
     const toggleOne = (id) => { const next = new Set(selected); next.has(id) ? next.delete(id) : next.add(id); setSelected(next); };
     const togglePage = () => { const next = new Set(selected); rows.forEach((r) => (allOnPage ? next.delete(r.id) : next.add(r.id))); setSelected(next); };
@@ -817,7 +1791,7 @@ function InboxPanel({ enquiries, admins, onPatch, onBulk, onDelete }) {
                     <button key={key} type="button" className={`ct-stat ${key === "new" ? "is-primary" : ""} ${status === key ? "is-selected" : ""}`} onClick={() => { setStatus(status === key ? "all" : key); setPage(1); }} aria-pressed={status === key}>
                         <span className="ct-stat-top">{s.label}<Icon name="inbox" size={16} /></span>
                         <strong>{counts[key]}</strong>
-                        <small>{key === "new" ? "waiting for a first reply" : key === "in_progress" ? "being handled" : key === "replied" ? "answered, not closed" : "finished"}</small>
+                        <small>{s.help}</small>
                     </button>
                 ))}
             </div>
@@ -825,8 +1799,8 @@ function InboxPanel({ enquiries, admins, onPatch, onBulk, onDelete }) {
             <section className="ct-card ct-inbox">
                 <header className="ct-head">
                     <div>
-                        <h3>General enquiry inbox</h3>
-                        <p className="ct-sub">{filtered.length} enquir{filtered.length === 1 ? "y" : "ies"}{filtersActive ? " match your filters" : " in total"}</p>
+                        <h3>Enquiry inbox</h3>
+                        <p className="ct-sub-line">{filtered.length} enquir{filtered.length === 1 ? "y" : "ies"}{filtersActive ? " match your filters" : " in total"}. Click one to read and reply.</p>
                     </div>
                     <button type="button" className="ct-btn-small" onClick={() => downloadCsv(filtered, admins)} disabled={!filtered.length}><Icon name="download" size={14} /> Export CSV</button>
                 </header>
@@ -836,13 +1810,13 @@ function InboxPanel({ enquiries, admins, onPatch, onBulk, onDelete }) {
                         <Icon name="search" size={16} />
                         <input type="search" value={query} onChange={change(setQuery)} placeholder="Search name, email, subject or message" aria-label="Search enquiries" />
                     </label>
-                    <select className="ct-input ct-select" value={type} onChange={change(setType)} aria-label="Enquiry type">
-                        <option value="all">All types</option>
-                        {types.map((t) => <option key={t} value={t}>{TYPE_LABEL[t] || t}</option>)}
+                    <select className="ct-input ct-select" value={topic} onChange={change(setTopic)} aria-label="Topic">
+                        <option value="all">All topics</option>
+                        {topics.map((t) => <option key={t} value={t}>{t}</option>)}
                     </select>
                     <select className="ct-input ct-select" value={assigned} onChange={change(setAssigned)} aria-label="Assigned to">
                         <option value="all">Anyone</option>
-                        <option value="unassigned">Unassigned</option>
+                        <option value="unassigned">Nobody yet</option>
                         {admins.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                     </select>
                     <select className="ct-input ct-select" value={sort} onChange={change(setSort)} aria-label="Sort by">
@@ -868,11 +1842,7 @@ function InboxPanel({ enquiries, admins, onPatch, onBulk, onDelete }) {
                         <thead>
                             <tr>
                                 <th className="col-check"><input type="checkbox" aria-label="Select all on this page" checked={allOnPage} ref={(el) => { if (el) el.indeterminate = someOnPage && !allOnPage; }} onChange={togglePage} disabled={!rows.length} /></th>
-                                <th>Enquiry</th>
-                                <th>Type</th>
-                                <th>Status</th>
-                                <th>Assigned to</th>
-                                <th>Received</th>
+                                <th>Enquiry</th><th>Topic</th><th>Status</th><th>Handled by</th><th>Received</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -889,20 +1859,13 @@ function InboxPanel({ enquiries, admins, onPatch, onBulk, onDelete }) {
                                     <td>
                                         <button type="button" className="ct-enq" onClick={() => setOpenId(e.id)}>
                                             <span className="ct-enq-dot" aria-hidden="true" />
-                                            <span className="ct-enq-text">
-                                                <strong title={e.subject}>{e.subject}</strong>
-                                                <small>{e.senderName}{e.organisation ? `, ${e.organisation}` : ""}</small>
-                                            </span>
+                                            <span className="ct-enq-text"><strong title={e.subject}>{e.subject}</strong><small>{e.senderName}{e.organisation ? `, ${e.organisation}` : ""}</small></span>
                                         </button>
                                     </td>
-                                    <td><span className="ct-tag">{TYPE_LABEL[e.type] || e.type}</span></td>
+                                    <td><span className="ct-tag">{e.topic}</span></td>
                                     <td><StatusPill status={e.status} /></td>
-                                    <td>
-                                        {e.assignedTo ? (
-                                            <span className="ct-by"><span className="ct-avatar is-small">{initialsOf(nameOf(e.assignedTo))}</span>{nameOf(e.assignedTo)}</span>
-                                        ) : <span className="ct-muted">Unassigned</span>}
-                                    </td>
-                                    <td><span className="ct-when" title={dateTime(e.createdAt)}>{timeAgo(e.createdAt)}</span></td>
+                                    <td>{e.assignedTo ? <span className="ct-by"><span className="ct-avatar is-small">{initialsOf(nameOf(e.assignedTo))}</span>{nameOf(e.assignedTo)}</span> : <span className="ct-muted">Nobody yet</span>}</td>
+                                    <td><span className="ct-when" title={formatDate(e.createdAt)}>{timeAgo(e.createdAt)}</span></td>
                                 </tr>
                             ))}
                         </tbody>
@@ -936,82 +1899,6 @@ function InboxPanel({ enquiries, admins, onPatch, onBulk, onDelete }) {
     );
 }
 
-/* A simplified picture of the public Contact Us page, built from the unsaved form */
-function PreviewModal({ form, catalog, onClose, previewUrl }) {
-    const [device, setDevice] = useState("desktop");
-    useEffect(() => {
-        const onKey = (e) => e.key === "Escape" && onClose();
-        window.addEventListener("keydown", onKey);
-        return () => window.removeEventListener("keydown", onKey);
-    }, [onClose]);
-
-    const d = form.details;
-    const photo = (id) => catalog.media.find((m) => m.id === id);
-    const programme = (id) => catalog.programmes.find((p) => p.id === id)?.title;
-
-    return (
-        <div className="ct-overlay is-wide" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-            <div className="ct-dialog ct-preview" role="dialog" aria-modal="true" aria-labelledby="ct-pv-title">
-                <header className="ct-dialog-head">
-                    <div>
-                        <h2 id="ct-pv-title">Preview of the Contact Us page</h2>
-                        <p>Built from what you see on screen, including unsaved changes. Layout is simplified.</p>
-                    </div>
-                    <div className="ct-preview-tools">
-                        <div className="ct-seg" role="group" aria-label="Device">
-                            <button type="button" className={device === "desktop" ? "is-on" : ""} onClick={() => setDevice("desktop")}>Desktop</button>
-                            <button type="button" className={device === "mobile" ? "is-on" : ""} onClick={() => setDevice("mobile")}>Mobile</button>
-                        </div>
-                        {previewUrl && <a className="ct-btn-small" href={previewUrl} target="_blank" rel="noreferrer">Open saved preview <Icon name="external" size={12} /></a>}
-                        <button type="button" className="ct-iconbtn" aria-label="Close preview" onClick={onClose}><Icon name="close" size={18} /></button>
-                    </div>
-                </header>
-
-                <div className={`ct-pv-frame is-${device}`}>
-                    <div className="ct-pv">
-                        <section className="ct-pv-top">
-                            <h1>Contact <em>us</em></h1>
-                            <p>Questions about the sandbox, a programme or how to take part? Write to us or call.</p>
-                        </section>
-                        <section className="ct-pv-grid">
-                            <div>
-                                <h2>Official details</h2>
-                                <div className="ct-pv-line"><Icon name="mail" size={16} /><span>{d.email}</span></div>
-                                <div className="ct-pv-line"><Icon name="phone" size={16} /><span>{d.phone}</span></div>
-                                <div className="ct-pv-line"><Icon name="mappin" size={16} /><span>{d.address}</span></div>
-                                <h2>Office hours</h2>
-                                {d.hours.map((h) => <div className="ct-pv-hours" key={h.id}><span>{h.days}</span><b>{h.hours}</b></div>)}
-                            </div>
-                            <div>
-                                <h2>Send an enquiry</h2>
-                                <div className="ct-pv-form">
-                                    <span>Name</span><span>Email</span><span>Organisation</span><span>Subject</span><span className="is-tall">Message</span>
-                                    <b>Send enquiry</b>
-                                </div>
-                            </div>
-                        </section>
-                        <section className="ct-pv-people">
-                            <h2>Programme contacts</h2>
-                            <div className="ct-pv-cards">
-                                {form.persons.map((p) => (
-                                    <div key={p.id}>
-                                        <span className="ct-pv-photo">{photo(p.mediaId) ? <img src={thumbOf(photo(p.mediaId))} alt="" /> : initialsOf(p.name)}</span>
-                                        <strong>{p.name}</strong>
-                                        <small>{p.designation}</small>
-                                        <small className="is-tag">{programme(p.programmeId) || "All programmes"}</small>
-                                        {p.email && <small>{p.email}</small>}
-                                        {p.phone && <small>{p.phone}</small>}
-                                    </div>
-                                ))}
-                            </div>
-                        </section>
-                    </div>
-                </div>
-            </div>
-        </div>
-    );
-}
-
 /* ====================================================================
    PAGE
 ==================================================================== */
@@ -1039,29 +1926,39 @@ export default function ContactandEnquaries() {
     const history = live ? props.contact.history || [] : localHistory;
     const admins = catalog.admins || [];
 
-    const [tab, setTab] = useState(() => TABS.find((t) => (url || "").includes(`/contact/${t.route}`))?.key || "enquiries");
+    const [tab, setTab] = useState(() => TABS.find((t) => (url || "").includes(`/contact/${t.route}`))?.key || "hero");
+    const [pane, setPane] = useState("edit"); // small screens: edit | preview
+    const [wide, setWide] = useState(false);
+    const [guide, setGuide] = useState(true);
     const [submitted, setSubmitted] = useState(false);
     const [busy, setBusy] = useState(false);
-    const [dialog, setDialog] = useState(null); // { type: publish | delete, ... }
+    const [dialog, setDialog] = useState(null);
     const [picker, setPicker] = useState(null);
-    const [preview, setPreview] = useState(false);
     const [toast, setToast] = useState(null);
+    const [focusReq, setFocusReq] = useState(null);
     const busyRef = useRef(false);
 
+    /* every click on a box lands here. The preview scrolls to it and lights it up */
+    const focusOn = useCallback((path) => { if (path) setFocusReq((r) => ({ n: (r?.n || 0) + 1, path })); }, []);
+
     useEffect(() => { if (live) setMeta(props.contact.meta); }, [live, props.contact?.meta]);
+    useEffect(() => { if (CONTENT_TABS.includes(tab)) focusOn(tab); }, [tab, focusOn]);
+
+    const previewMedia = useMemo(
+        () => catalog.media.map((m) => ({ id: m.id, type: m.type, url: m.url || (m.type === "image" ? thumbOf(m) : "") })),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [catalog.media]
+    );
 
     const dirty = useMemo(() => !sameJson(form, saved), [form, saved]);
     const allErrors = useMemo(() => validate(form), [form]);
     const errors = useMemo(() => ({ ...(props.errors || {}), ...(submitted ? allErrors : {}) }), [props.errors, submitted, allErrors]);
     const totalErrors = Object.keys(allErrors).length;
-    const errorsIn = (key) => Object.keys(errors).filter((k) => sectionOfKey(k) === key).length;
+    const errorsIn = (key) => Object.keys(errors).filter((k) => tabOfKey(k) === key).length;
     const unpublished = dirty || meta.hasUnpublishedChanges;
     const newCount = enquiries.filter((e) => e.status === "new").length;
-    const contentTab = tab === "persons" || tab === "details";
-
-    const changed = [];
-    if (!sameJson(form.persons, saved.persons)) changed.push("Programme contact persons");
-    if (!sameJson(form.details, saved.details)) changed.push("Email, phone, address, hours");
+    const contentTab = CONTENT_TABS.includes(tab);
+    const changed = GROUPS.filter((g) => g.keys.some((k) => !sameJson(form[k], saved[k]))).map((g) => g.label);
 
     useEffect(() => {
         if (!toast) return undefined;
@@ -1069,18 +1966,18 @@ export default function ContactandEnquaries() {
         return () => clearTimeout(t);
     }, [toast]);
 
-    /* warn before leaving with unsaved changes */
     useEffect(() => {
         const beforeUnload = (e) => { if (dirty) { e.preventDefault(); e.returnValue = ""; } };
         window.addEventListener("beforeunload", beforeUnload);
         const off = router.on("before", () => {
-            if (dirty && !busyRef.current && !window.confirm("You have unsaved changes. Leave this page and discard them?")) return false;
+            if (dirty && !busyRef.current && !window.confirm("You have unsaved changes. Leave this page and lose them?")) return false;
             return undefined;
         });
         return () => { window.removeEventListener("beforeunload", beforeUnload); if (typeof off === "function") off(); };
     }, [dirty]);
 
     const edit = (fn) => setForm((f) => { const copy = clone(f); fn(copy); return copy; });
+    const setAt = (path, value) => edit((d) => setIn(d, path, value));
     const askDelete = (info) => setDialog({ type: "delete", kind: "content", ...info });
     const pickMedia = (opts) => setPicker(opts);
     const finishBusy = () => { setBusy(false); busyRef.current = false; };
@@ -1092,11 +1989,12 @@ export default function ContactandEnquaries() {
     const jumpToFirstError = () => {
         const first = Object.keys(allErrors)[0];
         if (!first) return;
-        setTab(sectionOfKey(first));
-        setTimeout(() => document.querySelector(".ct-field.has-error")?.scrollIntoView({ behavior: "smooth", block: "center" }), 80);
+        setTab(tabOfKey(first));
+        setPane("edit");
+        setTimeout(() => document.querySelector(".ct-field.has-error, .ct-hours-row.has-error")?.scrollIntoView({ behavior: "smooth", block: "center" }), 120);
     };
 
-    /* ---- contact persons + details (draft / publish workflow) ---- */
+    /* ---- draft / publish ---- */
     const saveDraft = () => {
         if (!dirty || busy) return;
         setBusy(true); busyRef.current = true;
@@ -1104,16 +2002,16 @@ export default function ContactandEnquaries() {
             setSaved(clone(form));
             setMeta((m) => ({ ...m, hasUnpublishedChanges: m.status === "published" ? true : m.hasUnpublishedChanges, updatedBy: "You", updatedAt: new Date().toISOString() }));
             if (!live) addHistory("UPDATE", "Contact page", changed.map((c) => ({ field: c, from: "Previous version", to: "Updated" })));
-            setToast({ tone: "ok", text: totalErrors ? `Draft saved. ${totalErrors} field${totalErrors === 1 ? "" : "s"} still need attention before you can publish.` : "Draft saved. Visitors still see the published version." });
+            setToast({ tone: "ok", text: totalErrors ? `Draft saved. ${totalErrors} thing${totalErrors === 1 ? "" : "s"} still need fixing before you can publish.` : "Draft saved. Visitors still see the published version." });
             finishBusy();
         };
-        if (live) router.put(ENDPOINTS.save, { content: form }, { preserveScroll: true, onSuccess: done, onError: () => { finishBusy(); setSubmitted(true); setToast({ tone: "error", text: "The server rejected some values. Check the highlighted fields." }); } });
+        if (live) router.put(ENDPOINTS.save, { content: form }, { preserveScroll: true, onSuccess: done, onError: () => { finishBusy(); setSubmitted(true); setToast({ tone: "error", text: "Some values were not accepted. Check the red fields." }); } });
         else setTimeout(done, 350);
     };
 
     const startPublish = () => {
         setSubmitted(true);
-        if (totalErrors) { setToast({ tone: "error", text: `Fix ${totalErrors} field${totalErrors === 1 ? "" : "s"} before publishing.` }); jumpToFirstError(); return; }
+        if (totalErrors) { setToast({ tone: "error", text: `Fix ${totalErrors} thing${totalErrors === 1 ? "" : "s"} first. We will take you to the first one.` }); jumpToFirstError(); return; }
         setDialog({ type: "publish" });
     };
 
@@ -1125,7 +2023,7 @@ export default function ContactandEnquaries() {
             setMeta((m) => ({ ...m, status: "published", publishedAt: now, hasUnpublishedChanges: false, updatedBy: "You", updatedAt: now }));
             if (!live) addHistory("PUBLISH", "Contact page", changed.map((c) => ({ field: c, from: "Previous version", to: "Updated" })));
             setDialog(null); setSubmitted(false);
-            setToast({ tone: "ok", text: "Published. Visitors now see these contact details." });
+            setToast({ tone: "ok", text: "Published. Visitors now see the new Contact page." });
             finishBusy();
         };
         const fail = () => { finishBusy(); setDialog(null); setToast({ tone: "error", text: "Something went wrong. Nothing was changed." }); };
@@ -1133,13 +2031,13 @@ export default function ContactandEnquaries() {
         else setTimeout(done, 400);
     };
 
-    /* ---- enquiry inbox (changes apply immediately, no publishing) ---- */
+    /* ---- inbox (applies immediately) ---- */
     const patchEnquiry = (id, patch) => {
         const item = enquiries.find((e) => e.id === id);
         if (!item) return;
         const changes = [];
         if (patch.status && patch.status !== item.status) changes.push({ field: "Status", from: STATUS[item.status].label, to: STATUS[patch.status].label });
-        if ("assignedTo" in patch && patch.assignedTo !== item.assignedTo) changes.push({ field: "Assigned to", from: nameOfAdmin(item.assignedTo) || "Unassigned", to: nameOfAdmin(patch.assignedTo) || "Unassigned" });
+        if ("assignedTo" in patch && patch.assignedTo !== item.assignedTo) changes.push({ field: "Assigned to", from: nameOfAdmin(item.assignedTo) || "Nobody", to: nameOfAdmin(patch.assignedTo) || "Nobody" });
         if (!changes.length) return;
 
         const done = () => {
@@ -1148,7 +2046,7 @@ export default function ContactandEnquaries() {
                 setLocalEnquiries((list) => list.map((e) => (e.id === id ? { ...e, ...patch, handledAt: closing ? e.handledAt || new Date().toISOString() : e.handledAt } : e)));
                 addHistory("UPDATE", `Enquiry from ${item.senderName}`, changes);
             }
-            setToast({ tone: "ok", text: patch.status ? `Marked as ${STATUS[patch.status].label.toLowerCase()}.` : "Assignment updated." });
+            setToast({ tone: "ok", text: patch.status ? `Marked as ${STATUS[patch.status].label.toLowerCase()}.` : "Saved." });
         };
         if (live) router.put(`${ENDPOINTS.enquiry}/${id}`, patch, { preserveScroll: true, onSuccess: done, onError: () => setToast({ tone: "error", text: "The change could not be saved." }) });
         else done();
@@ -1156,13 +2054,13 @@ export default function ContactandEnquaries() {
 
     const bulkStatus = (ids, status) => {
         if (live) {
-            router.post(ENDPOINTS.bulk, { ids, status }, { preserveScroll: true, onSuccess: () => setToast({ tone: "ok", text: `${ids.length} enquir${ids.length === 1 ? "y" : "ies"} updated.` }), onError: () => setToast({ tone: "error", text: "The change could not be saved." }) });
+            router.post(ENDPOINTS.bulk, { ids, status }, { preserveScroll: true, onSuccess: () => setToast({ tone: "ok", text: `${ids.length} updated.` }), onError: () => setToast({ tone: "error", text: "The change could not be saved." }) });
             return;
         }
         const now = new Date().toISOString();
         setLocalEnquiries((list) => list.map((e) => (ids.includes(e.id) ? { ...e, status, handledAt: status === "closed" ? e.handledAt || now : e.handledAt } : e)));
         addHistory("UPDATE", `${ids.length} enquir${ids.length === 1 ? "y" : "ies"}`, [{ field: "Status", from: "Various", to: STATUS[status].label }]);
-        setToast({ tone: "ok", text: `${ids.length} enquir${ids.length === 1 ? "y" : "ies"} marked as ${STATUS[status].label.toLowerCase()}.` });
+        setToast({ tone: "ok", text: `${ids.length} marked as ${STATUS[status].label.toLowerCase()}.` });
     };
 
     const askDeleteEnquiries = (items, after) =>
@@ -1173,7 +2071,7 @@ export default function ContactandEnquaries() {
             onConfirm: () => {
                 const ids = items.map((e) => e.id);
                 const finish = () => { after?.(); setToast({ tone: "ok", text: `${items.length === 1 ? "Enquiry" : `${items.length} enquiries`} moved to Trash.` }); };
-                if (live) router.post(ENDPOINTS.bulk, { ids, delete: true }, { preserveScroll: true, onSuccess: finish, onError: () => setToast({ tone: "error", text: "The enquiry could not be deleted." }) });
+                if (live) router.post(ENDPOINTS.bulk, { ids, delete: true }, { preserveScroll: true, onSuccess: finish, onError: () => setToast({ tone: "error", text: "It could not be deleted." }) });
                 else {
                     setLocalEnquiries((list) => list.filter((e) => !ids.includes(e.id)));
                     addHistory("DELETE", items.length === 1 ? `Enquiry from ${items[0].senderName}` : `${items.length} enquiries`, [{ field: "Moved to Trash", from: items.map((e) => e.subject).join(", "), to: "(deleted)" }]);
@@ -1188,13 +2086,13 @@ export default function ContactandEnquaries() {
         setDialog(null);
         if (info.kind === "content") {
             if (!live) addHistory("DELETE", `Contact page: ${info.what}`, [{ field: "Moved to Trash", from: info.what, to: "(deleted)" }]);
-            setToast({ tone: "ok", text: `“${info.what}” moved to Trash. It leaves the Contact page when you publish.` });
+            setToast({ tone: "ok", text: `“${info.what}” removed from the draft. It leaves the live page when you publish.` });
         }
     };
 
     const uploadMedia = (file) => {
         const isVideo = file.type.startsWith("video");
-        const local = { id: Date.now(), name: file.name, type: isVideo ? "video" : "image", alt: "", size: `${(file.size / 1048576).toFixed(1)} MB`, url: isVideo ? null : URL.createObjectURL(file) };
+        const local = { id: Date.now(), name: file.name, type: isVideo ? "video" : "image", alt: "", size: `${(file.size / 1048576).toFixed(1)} MB`, url: URL.createObjectURL(file) };
         if (live) router.post(ENDPOINTS.upload, { file }, { forceFormData: true, preserveScroll: true, onSuccess: () => setToast({ tone: "ok", text: `${file.name} uploaded.` }), onError: () => setToast({ tone: "error", text: "The file could not be uploaded." }) });
         else { setMediaList((m) => [local, ...m]); setToast({ tone: "ok", text: `${file.name} added (sample data, not stored).` }); }
     };
@@ -1206,7 +2104,7 @@ export default function ContactandEnquaries() {
         return () => window.removeEventListener("keydown", onKey);
     });
 
-    const ctx = { form, edit, errors, catalog, media: catalog.media, askDelete, pickMedia };
+    const ctx = { form, edit, setAt, errors, catalog, media: catalog.media, askDelete, pickMedia, focusOn };
     const statusTone = meta.status === "published" ? "ok" : "off";
 
     return (
@@ -1215,52 +2113,95 @@ export default function ContactandEnquaries() {
                 <div className="ct-heading">
                     <div>
                         <h1>Contact and Enquiries</h1>
-                        <p>Manage who visitors can contact, the official details on the website, and every enquiry that comes in.</p>
+                        <p>Edit the public Contact Us page and answer the messages people send you.</p>
                         <div className="ct-status">
-                            <span className={`ct-pill is-${statusTone}`}>{meta.status === "published" ? "Contact page published" : "Contact page draft"}</span>
-                            {unpublished && meta.status === "published" && <span className="ct-pill is-warn">{dirty ? "Unsaved changes" : "Changes not published yet"}</span>}
+                            <span className={`ct-pill is-${statusTone}`}>{meta.status === "published" ? "Live on the website" : "Draft only"}</span>
+                            {unpublished && meta.status === "published" && <span className="ct-pill is-warn">{dirty ? "Unsaved changes" : "Saved, not published yet"}</span>}
                             {newCount > 0 && <span className="ct-pill is-dark">{newCount} new enquir{newCount === 1 ? "y" : "ies"}</span>}
-                            {meta.updatedAt && <small>Contact details edited {timeAgo(meta.updatedAt)} by {meta.updatedBy}</small>}
+                            {meta.updatedAt && <small>Last edited {timeAgo(meta.updatedAt)} by {meta.updatedBy}</small>}
                         </div>
                     </div>
 
                     {contentTab && (
                         <div className="ct-actions">
-                            <button type="button" className="ct-btn-outline" onClick={() => setPreview(true)}><Icon name="eye" size={16} /> Preview</button>
                             <button type="button" className="ct-btn-outline" onClick={saveDraft} disabled={!dirty || busy}><Icon name="save" size={16} /> {busy && !dialog ? "Saving..." : "Save draft"}</button>
-                            <button type="button" className="ct-btn-dark" onClick={startPublish} disabled={busy || (!unpublished && meta.status === "published")}><span className="ct-btn-icon"><Icon name="upload" size={16} /></span> Publish</button>
+                            <button type="button" className="ct-btn-dark" onClick={startPublish} disabled={busy || (!unpublished && meta.status === "published")}><span className="ct-btn-icon"><Icon name="upload" size={16} /></span> Publish to website</button>
                         </div>
                     )}
                 </div>
 
                 {!live && (
-                    <p className="ct-note"><Icon name="alert" size={16} /><span>Sample data. Every control works, but nothing is stored until your controller sends the <b>contact</b> prop.</span></p>
+                    <p className="ct-note"><Icon name="alert" size={16} /><span>Sample data. Every button works, but nothing is stored until your controller sends the <b>contact</b> prop.</span></p>
                 )}
 
                 <div className="ct-tabs" role="tablist" aria-label="Contact and Enquiries">
                     {TABS.map((t) => (
                         <button key={t.key} type="button" role="tab" aria-selected={tab === t.key} className={tab === t.key ? "is-active" : ""} onClick={() => setTab(t.key)}>
+                            {t.step && <span className="ct-step">{t.step}</span>}
                             {t.label}
-                            {(t.key === "persons" || t.key === "details") && errorsIn(t.key) > 0 && <span className="ct-badge-error">{errorsIn(t.key)}</span>}
-                            {t.key === "enquiries" && newCount > 0 && <span className="ct-badge is-new">{newCount}</span>}
+                            {CONTENT_TABS.includes(t.key) && errorsIn(t.key) > 0 && <span className="ct-badge-error">{errorsIn(t.key)}</span>}
+                            {t.key === "inbox" && newCount > 0 && <span className="ct-badge is-new">{newCount}</span>}
                             {t.key === "history" && <span className="ct-badge">{history.length}</span>}
                         </button>
                     ))}
                 </div>
 
-                {tab === "persons" && <PersonsEditor />}
-                {tab === "details" && <DetailsEditor />}
-                {tab === "enquiries" && <InboxPanel enquiries={enquiries} admins={admins} onPatch={patchEnquiry} onBulk={bulkStatus} onDelete={askDeleteEnquiries} />}
-                {tab === "history" && <HistoryPanel history={history} />}
+                {contentTab ? (
+                    <>
+                        {guide && (
+                            <div className="ct-guide" role="note">
+                                <ol>
+                                    <li><b>1</b> Pick a step above</li>
+                                    <li><b>2</b> Click a box on the left</li>
+                                    <li><b>3</b> The real page jumps to it and lights it up</li>
+                                    <li><b>4</b> Type, then press Publish</li>
+                                </ol>
+                                <button type="button" className="ct-iconbtn" aria-label="Hide this guide" onClick={() => setGuide(false)}><Icon name="close" size={14} /></button>
+                            </div>
+                        )}
 
-                {dirty && contentTab && (
-                    <div className="ct-savebar" role="region" aria-label="Unsaved changes">
-                        <span className="ct-savebar-text"><i /> {changed.length} section{changed.length === 1 ? "" : "s"} edited, not saved</span>
-                        <div>
-                            <button type="button" className="ct-btn-ghost" onClick={() => { setForm(clone(saved)); setSubmitted(false); setToast({ tone: "info", text: "Changes discarded." }); }} disabled={busy}>Discard</button>
-                            <button type="button" className="ct-btn-yellow" onClick={saveDraft} disabled={busy}>{busy ? "Saving..." : "Save draft"}</button>
+                        <div className="ct-pane-switch" role="group" aria-label="Show">
+                            <button type="button" className={pane === "edit" ? "is-on" : ""} onClick={() => setPane("edit")}><Icon name="edit" size={15} /> Edit</button>
+                            <button type="button" className={pane === "preview" ? "is-on" : ""} onClick={() => setPane("preview")}><Icon name="eye" size={15} /> Preview</button>
                         </div>
-                    </div>
+
+                        <div className="ct-workspace" data-pane={pane} data-wide={wide ? "yes" : "no"}>
+                            <div className="ct-editor">
+                                {tab === "hero" && <HeroEditor />}
+                                {tab === "page" && <PageEditor />}
+                                {tab === "reach" && <ReachEditor />}
+                                {tab === "people" && <PeopleEditor />}
+                                {tab === "enquiry" && <EnquiryEditor />}
+                                {tab === "visit" && <VisitEditor />}
+
+                                {dirty && (
+                                    <div className="ct-savebar" role="region" aria-label="Unsaved changes">
+                                        <span className="ct-savebar-text"><i /> {changed.length} part{changed.length === 1 ? "" : "s"} changed, not saved</span>
+                                        <div>
+                                            <button type="button" className="ct-btn-ghost" onClick={() => { setForm(clone(saved)); setSubmitted(false); setToast({ tone: "info", text: "Changes discarded." }); }} disabled={busy}>Discard</button>
+                                            <button type="button" className="ct-btn-yellow" onClick={saveDraft} disabled={busy}>{busy ? "Saving..." : "Save draft"}</button>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+
+                            <SitePreview
+                                form={form}
+                                media={previewMedia}
+                                focusReq={focusReq}
+                                dirty={dirty}
+                                previewUrl={props.contact?.previewUrl}
+                                siteUrl={props.contact?.siteUrl || PUBLIC_URL}
+                                wide={wide}
+                                onWide={() => setWide((w) => !w)}
+                                pane={pane}
+                            />
+                        </div>
+                    </>
+                ) : tab === "inbox" ? (
+                    <InboxPanel enquiries={enquiries} admins={admins} topicNames={form.enquiry.topics.map((t) => t.label)} onPatch={patchEnquiry} onBulk={bulkStatus} onDelete={askDeleteEnquiries} />
+                ) : (
+                    <HistoryPanel history={history} />
                 )}
 
                 {dialog?.type === "delete" && (
@@ -1268,10 +2209,10 @@ export default function ContactandEnquaries() {
                         <div className="ct-dialog ct-small" role="alertdialog" aria-modal="true" aria-labelledby="ct-del-title">
                             <span className="ct-dialog-icon is-danger"><Icon name="trash" size={22} /></span>
                             <h2 id="ct-del-title">Delete “{dialog.what}”?</h2>
-                            <p>{dialog.kind === "enquiry" ? "It leaves the inbox and moves to Content Trash, where only the Super Admin can restore or purge it." : "It moves to Content Trash, where only the Super Admin can restore or purge it. It leaves the Contact page when you publish."}</p>
+                            <p>{dialog.kind === "enquiry" ? "It leaves the inbox and moves to Content Trash, where only the Super Admin can restore it." : "It is removed from your draft and moved to Content Trash. The live page changes only when you publish."}</p>
                             <div className="ct-dialog-actions">
                                 <button type="button" className="ct-btn-outline" onClick={() => setDialog(null)} autoFocus>Keep it</button>
-                                <button type="button" className="ct-btn-danger" onClick={confirmDelete}><Icon name="trash" size={15} /> Move to Trash</button>
+                                <button type="button" className="ct-btn-danger" onClick={confirmDelete}><Icon name="trash" size={15} /> Delete</button>
                             </div>
                         </div>
                     </div>
@@ -1281,15 +2222,15 @@ export default function ContactandEnquaries() {
                     <div className="ct-overlay" onMouseDown={(e) => e.target === e.currentTarget && !busy && setDialog(null)}>
                         <div className="ct-dialog ct-small" role="alertdialog" aria-modal="true" aria-labelledby="ct-pub-title">
                             <span className="ct-dialog-icon"><Icon name="upload" size={22} /></span>
-                            <h2 id="ct-pub-title">Publish the contact details?</h2>
-                            <p>Visitors will see your changes on the Contact Us page straight away.</p>
+                            <h2 id="ct-pub-title">Publish the Contact page?</h2>
+                            <p>Visitors will see your changes on the website straight away.</p>
                             {changed.length > 0 ? (
                                 <ul className="ct-dialog-list">{changed.map((l) => <li key={l}><Icon name="check" size={14} /> {l}</li>)}</ul>
                             ) : (
-                                <p className="ct-hint">No new edits. This publishes the last saved draft.</p>
+                                <p className="ct-hint">No new edits. This publishes your last saved draft.</p>
                             )}
                             <div className="ct-dialog-actions">
-                                <button type="button" className="ct-btn-outline" onClick={() => setDialog(null)} disabled={busy}>Cancel</button>
+                                <button type="button" className="ct-btn-outline" onClick={() => setDialog(null)} disabled={busy}>Not yet</button>
                                 <button type="button" className="ct-btn-dark" onClick={confirmPublish} disabled={busy}>{busy ? "Working..." : "Publish now"}</button>
                             </div>
                         </div>
@@ -1297,7 +2238,6 @@ export default function ContactandEnquaries() {
                 )}
 
                 {picker && <MediaPicker state={picker} media={catalog.media} onClose={() => setPicker(null)} onUpload={uploadMedia} />}
-                {preview && <PreviewModal form={form} catalog={catalog} previewUrl={props.contact?.previewUrl} onClose={() => setPreview(false)} />}
 
                 {toast && (
                     <div className={`ct-toast is-${toast.tone}`} role="status">

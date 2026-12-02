@@ -1,28 +1,174 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+// PSB admin navigation bar (sidebar + topbar + Super Admin workspace switcher).
+// Usage:  <NavigationBar> ...page... </NavigationBar>
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, router, usePage } from "@inertiajs/react";
-import { PSB_NAV, PSB_ROUTES, SHARED } from "./psbRoutes";
+import { PSB_NAV, PSB_ROUTES } from "./psbRoutes";
 import "../../../css/admin-PSB-css/navigation-bar.css";
+
+/* WORKSPACES */
+// Every workspace a Super Admin can jump between.
+// Change the hrefs here once and every navbar follows.
+
+const WORKSPACES = [
+    { key: "super", name: "Super Admin Console", href: "/super-admin", tone: "super" },
+    { key: "psb", name: "Perlis Airspace Sandbox", href: "/admin/psb", tone: "psb" },
+    { key: "coeuas", name: "COE-UAS", href: "/admin/coeuas", tone: "coeuas" },
+    { key: "vertiport", name: "Vertiport Malaysia", note: "Reserved for Phase 2", tone: "vertiport", reserved: true },
+];
+
+const SHARED = {
+    logout: "/admin/logout",
+    console: "/super-admin",
+    // There is no "workspaces" page in web.php yet: this points at System Settings for now.
+    manage: "/admin/super/system-settings",
+};
+
+/* Dropdown for Super Admin only: switch between Super Admin, PSB and COE-UAS. */
+function WorkspaceSwitcher({ current }) {
+    const [open, setOpen] = useState(false);
+    const ref = useRef(null);
+
+    useEffect(() => {
+        const onDown = (e) => ref.current && !ref.current.contains(e.target) && setOpen(false);
+        const onKey = (e) => e.key === "Escape" && setOpen(false);
+        document.addEventListener("mousedown", onDown);
+        document.addEventListener("keydown", onKey);
+        return () => {
+            document.removeEventListener("mousedown", onDown);
+            document.removeEventListener("keydown", onKey);
+        };
+    }, []);
+
+    const active = WORKSPACES.find((w) => w.key === current);
+    const shortName = { super: "Super Admin", psb: "PSB", coeuas: "COE-UAS" }[current] || "Workspace";
+
+    return (
+        <div className="psb-menu-wrap" ref={ref}>
+            <button
+                type="button"
+                className={`psb-ws-button ${open ? "is-active" : ""}`}
+                onClick={() => setOpen((o) => !o)}
+                aria-expanded={open}
+                aria-haspopup="menu"
+            >
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" />
+                    <rect x="14" y="14" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" />
+                </svg>
+                <span className="psb-ws-name">{shortName}</span>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="m7 10 5 5 5-5" />
+                </svg>
+            </button>
+
+            {open && (
+                <div className="psb-dropdown psb-ws-dropdown" role="menu">
+                    <div className="psb-dd-header">
+                        <div>
+                            <h3>Switch workspace</h3>
+                            <p>Open any site as Super Admin</p>
+                        </div>
+                    </div>
+
+                    <div className="psb-ws-list">
+                        {WORKSPACES.map((w) => {
+                            const body = (
+                                <>
+                                    <span className={`psb-ws-dot tone-${w.tone}`} />
+                                    <span className="psb-ws-item-text">
+                                        <strong>{w.name}</strong>
+                                        <small>{w.reserved ? w.note : w.href}</small>
+                                    </span>
+                                    {w.key === active?.key && (
+                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                            <path d="m5 12 5 5 9-10" />
+                                        </svg>
+                                    )}
+                                </>
+                            );
+
+                            if (w.reserved) {
+                                return (
+                                    <div key={w.key} className="psb-ws-item is-reserved" aria-disabled="true">
+                                        {body}
+                                    </div>
+                                );
+                            }
+
+                            return (
+                                <Link
+                                    key={w.key}
+                                    href={w.href}
+                                    className={`psb-ws-item ${w.key === current ? "is-selected" : ""}`}
+                                    role="menuitem"
+                                    onClick={() => setOpen(false)}
+                                >
+                                    {body}
+                                </Link>
+                            );
+                        })}
+                    </div>
+
+                    <div className="psb-dd-divider" />
+
+                    <Link href={SHARED.manage} className="psb-dd-item" role="menuitem">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+                        </svg>
+                        <span>Manage sites and status</span>
+                    </Link>
+                </div>
+            )}
+        </div>
+    );
+}
+
+/* PSB CONFIG */
+const PSB_CONFIG = {
+    key: "psb", // reads props.psb.counts and props.psb.publicUrl
+    shortName: "PSB",
+    roleLabel: "PSB Content Admin",
+    storageKey: "psb-sidebar-collapsed",
+    brand: { mark: "P", title: "Perlis Airspace Sandbox", subtitle: "PSB Admin Workspace" },
+    nav: PSB_NAV,
+    routes: {
+        dashboard: PSB_ROUTES.dashboard,
+        account: PSB_ROUTES.account,
+        activity: PSB_ROUTES.activity,
+    },
+    notifications: (counts) =>
+        [
+            counts.applications > 0 && {
+                key: "applications",
+                title: `${counts.applications} new application${counts.applications > 1 ? "s" : ""}`,
+                text: "Waiting in the application inbox",
+                href: PSB_ROUTES.applications,
+                icon: "file",
+            },
+            counts.enquiries > 0 && {
+                key: "enquiries",
+                title: `${counts.enquiries} new enquir${counts.enquiries > 1 ? "ies" : "y"}`,
+                text: "Waiting in the general enquiry inbox",
+                href: PSB_ROUTES.enquiries,
+                icon: "mail",
+            },
+            counts.drafts > 0 && {
+                key: "drafts",
+                title: `${counts.drafts} draft${counts.drafts > 1 ? "s" : ""} not published`,
+                text: "Review them on the dashboard",
+                href: PSB_ROUTES.dashboard,
+                icon: "about",
+            },
+        ].filter(Boolean),
+};
 
 /* ------------------------------------------------------------------ */
 /* ICONS                                                               */
 /* ------------------------------------------------------------------ */
 function Icon({ name, size = 20 }) {
-    const common = {
-        width: size,
-        height: size,
-        viewBox: "0 0 24 24",
-        fill: "none",
-        stroke: "currentColor",
-        strokeWidth: 1.8,
-        strokeLinecap: "round",
-        strokeLinejoin: "round",
-        "aria-hidden": true,
-    };
-
     const icons = {
         search: (<><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" /></>),
         bell: (<><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" /><path d="M10 21h4" /></>),
-        grid: (<><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /></>),
         dashboard: (<><rect x="3" y="3" width="7" height="9" rx="1.5" /><rect x="14" y="3" width="7" height="5" rx="1.5" /><rect x="14" y="12" width="7" height="9" rx="1.5" /><rect x="3" y="16" width="7" height="5" rx="1.5" /></>),
         home: (<><path d="M3 11 12 3l9 8" /><path d="M5 10v10h14V10" /><path d="M10 20v-6h4v6" /></>),
         about: (<><circle cx="12" cy="12" r="9" /><path d="M12 11v5" /><path d="M12 8h.01" /></>),
@@ -36,26 +182,27 @@ function Icon({ name, size = 20 }) {
         users: (<><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M23 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></>),
         folder: <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />,
         sliders: (<><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3" /><path d="M1 14h6M9 8h6M17 16h6" /></>),
+        book: (<><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" /><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" /></>),
+        tool: <path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z" />,
+        link: (<><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7" /><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" /></>),
+        tag: (<><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L2 12V2h10l8.6 8.6a2 2 0 0 1 0 2.8z" /><path d="M7 7h.01" /></>),
         down: <path d="m7 10 5 5 5-5" />,
         chevron: <path d="m9 6 6 6-6 6" />,
-        check: <path d="m5 12 5 5 9-10" />,
         back: <path d="M15 18 9 12l6-6" />,
         menu: <path d="M4 6h16M4 12h16M4 18h16" />,
         close: <path d="M18 6 6 18M6 6l12 12" />,
         panel: (<><rect x="3" y="3" width="18" height="18" rx="3" /><path d="M9 3v18" /></>),
         external: (<><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /><polyline points="15 3 21 3 21 9" /><path d="M10 14 21 3" /></>),
         user: (<><circle cx="12" cy="8" r="4" /><path d="M5 21a7 7 0 0 1 14 0" /></>),
-        settings: (
-            <>
-                <circle cx="12" cy="12" r="3" />
-                <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-1.7 2.9-.2-.1a1.7 1.7 0 0 0-1.9.3l-.1.1h-3.4l-.1-.2a1.7 1.7 0 0 0-1.9-.3l-.2.1-2.9-1.7.1-.2a1.7 1.7 0 0 0-.3-1.9l-.1-.1v-3.4l.2-.1a1.7 1.7 0 0 0 .3-1.9l-.1-.2 1.7-2.9.2.1a1.7 1.7 0 0 0 1.9-.3l.1-.1h3.4l.1.2a1.7 1.7 0 0 0 1.9.3l.2-.1 2.9 1.7-.1.2a1.7 1.7 0 0 0 .3 1.9l.1.1z" />
-            </>
-        ),
         activity: <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />,
         logout: (<><path d="M10 17l5-5-5-5" /><path d="M15 12H3" /><path d="M12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6" /></>),
     };
 
-    return <svg {...common}>{icons[name]}</svg>;
+    return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            {icons[name]}
+        </svg>
+    );
 }
 
 /* ------------------------------------------------------------------ */
@@ -68,21 +215,24 @@ function isActive(url, href, exact = false) {
     return exact ? path === href : path === href || path.startsWith(`${href}/`);
 }
 
-// Adjust this to match how your Laravel auth payload exposes the role.
-function useAdminUser() {
+// A group is "here" when one of its pages is open, or its own landing URL is open.
+const groupHere = (url, item) =>
+    Boolean(item.href && pathOf(url) === item.href) ||
+    item.children.some((child) => isActive(url, child.href, true));
+
+function useAdminUser(config) {
     const { props } = usePage();
     const user = props.auth?.user;
     const rawRole = user?.role?.code ?? user?.role?.slug ?? user?.role_code ?? user?.role ?? "";
     const role = String(typeof rawRole === "object" ? rawRole?.name ?? "" : rawRole).toUpperCase();
     const isSuper = Boolean(user?.is_super_admin) || role.includes("SUPER");
-    const counts = props.psb?.counts || {};
-    const publicUrl = props.psb?.publicUrl || null;
-    return { user, isSuper, counts, publicUrl };
+    const site = props[config.key] || {};
+    return { user, isSuper, counts: site.counts || {}, publicUrl: site.publicUrl || null };
 }
 
-const flattenNav = () => {
+function flattenNav(nav) {
     const out = [];
-    PSB_NAV.forEach((group) =>
+    nav.forEach((group) =>
         group.items.forEach((item) => {
             if (item.children) {
                 item.children.forEach((child) =>
@@ -94,7 +244,7 @@ const flattenNav = () => {
         })
     );
     return out;
-};
+}
 
 /* ------------------------------------------------------------------ */
 /* SIDEBAR                                                             */
@@ -104,17 +254,10 @@ function Badge({ value }) {
     return <span className="psb-badge">{value > 99 ? "99+" : value}</span>;
 }
 
-// A group is "here" when one of its pages is open, or when its own landing URL
-// (item.href, e.g. /admin/psb/home) is open.
-const groupHere = (url, item) =>
-    Boolean(item.href && pathOf(url) === item.href) ||
-    item.children.some((child) => isActive(url, child.href, true));
-
 function SidebarGroup({ item, url, collapsed, open, onToggle, counts }) {
     const childActive = groupHere(url, item);
 
-    // Click on a group: open its dropdown and, if it has a landing URL, go there.
-    // Clicking again while it is open only closes it (no page change).
+    // Opens the dropdown and, if the group has a landing URL, goes there.
     function handleClick() {
         if (!open && item.href && !childActive) router.visit(item.href);
         onToggle();
@@ -173,18 +316,18 @@ function SidebarGroup({ item, url, collapsed, open, onToggle, counts }) {
     );
 }
 
-export function PSBSidebar({ collapsed, onToggleCollapse, mobileOpen, onCloseMobile }) {
+function Sidebar({ config, collapsed, onToggleCollapse, mobileOpen, onCloseMobile }) {
     const { url } = usePage();
-    const { isSuper, counts } = useAdminUser();
+    const { isSuper, counts } = useAdminUser(config);
 
     const activeGroupKey = useMemo(() => {
-        for (const group of PSB_NAV) {
+        for (const group of config.nav) {
             for (const item of group.items) {
                 if (item.children && groupHere(url, item)) return item.key;
             }
         }
         return null;
-    }, [url]);
+    }, [url, config.nav]);
 
     const [openKeys, setOpenKeys] = useState(() => (activeGroupKey ? [activeGroupKey] : []));
 
@@ -200,15 +343,14 @@ export function PSBSidebar({ collapsed, onToggleCollapse, mobileOpen, onCloseMob
     return (
         <aside
             className={`psb-sidebar ${collapsed ? "is-collapsed" : ""} ${mobileOpen ? "is-mobile-open" : ""}`}
-            aria-label="PSB admin navigation"
+            aria-label={`${config.shortName} admin navigation`}
         >
-            {/* BRAND */}
             <div className="psb-brand">
-                <Link href={PSB_ROUTES.dashboard} className="psb-brand-link">
-                    <span className="psb-brand-mark">P</span>
+                <Link href={config.routes.dashboard} className="psb-brand-link">
+                    <span className="psb-brand-mark">{config.brand.mark}</span>
                     <span className="psb-brand-text">
-                        <strong>Perlis Airspace Sandbox</strong>
-                        <small>PSB Admin Workspace</small>
+                        <strong>{config.brand.title}</strong>
+                        <small>{config.brand.subtitle}</small>
                     </span>
                 </Link>
 
@@ -227,9 +369,8 @@ export function PSBSidebar({ collapsed, onToggleCollapse, mobileOpen, onCloseMob
                 </button>
             </div>
 
-            {/* NAV */}
             <nav className="psb-nav">
-                {PSB_NAV.map((group) => (
+                {config.nav.map((group) => (
                     <div className="psb-nav-section" key={group.section}>
                         <p className="psb-nav-section-title">{group.section}</p>
 
@@ -268,13 +409,10 @@ export function PSBSidebar({ collapsed, onToggleCollapse, mobileOpen, onCloseMob
                 ))}
             </nav>
 
-            {/* FOOTER */}
             <div className="psb-sidebar-footer">
                 <div className="psb-audit-note">
                     <Icon name="activity" size={16} />
-                    <p>
-                        Every add, update and delete you make here is recorded in the audit log.
-                    </p>
+                    <p>Every add, update and delete you make here is recorded in the audit log.</p>
                 </div>
 
                 {isSuper && (
@@ -291,12 +429,11 @@ export function PSBSidebar({ collapsed, onToggleCollapse, mobileOpen, onCloseMob
 /* ------------------------------------------------------------------ */
 /* TOPBAR                                                              */
 /* ------------------------------------------------------------------ */
-export function PSBTopbar() {
+function Topbar({ config }) {
     const { url } = usePage();
-    const { user, isSuper, counts, publicUrl } = useAdminUser();
+    const { user, isSuper, counts, publicUrl } = useAdminUser(config);
 
-    // one of: "workspace" | "notifications" | "profile" | null
-    const [openMenu, setOpenMenu] = useState(null);
+    const [openMenu, setOpenMenu] = useState(null); // "notifications" | "profile" | null
     const [search, setSearch] = useState("");
     const [searchOpen, setSearchOpen] = useState(false);
     const searchRef = useRef(null);
@@ -322,8 +459,6 @@ export function PSBTopbar() {
                 setOpenMenu(null);
                 setSearchOpen(false);
             }
-
-            // Ctrl/Cmd + K focuses the search box
             if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
                 event.preventDefault();
                 searchRef.current?.focus();
@@ -332,23 +467,22 @@ export function PSBTopbar() {
 
         document.addEventListener("mousedown", handleOutsideClick);
         document.addEventListener("keydown", handleKeys);
-
         return () => {
             document.removeEventListener("mousedown", handleOutsideClick);
             document.removeEventListener("keydown", handleKeys);
         };
     }, []);
 
-    const navIndex = useMemo(flattenNav, []);
+    const navIndex = useMemo(() => flattenNav(config.nav), [config.nav]);
     const results = useMemo(() => {
         const q = search.trim().toLowerCase();
         if (!q) return [];
         return navIndex.filter((entry) => entry.label.toLowerCase().includes(q)).slice(0, 7);
     }, [search, navIndex]);
 
-    const displayName = user?.name || (isSuper ? "Super Administrator" : "PSB Administrator");
+    const displayName = user?.name || (isSuper ? "Super Administrator" : `${config.shortName} Administrator`);
     const email = user?.email || "";
-    const roleLabel = isSuper ? "Super Admin" : "PSB Content Admin";
+    const roleLabel = isSuper ? "Super Admin" : config.roleLabel;
     const initials = displayName
         .split(" ")
         .filter(Boolean)
@@ -357,45 +491,20 @@ export function PSBTopbar() {
         .join("")
         .toUpperCase();
 
-    const notifications = [
-        counts.applications > 0 && {
-            key: "applications",
-            title: `${counts.applications} new application${counts.applications > 1 ? "s" : ""}`,
-            text: "Waiting in the application inbox",
-            href: PSB_ROUTES.applications,
-            icon: "file",
-        },
-        counts.enquiries > 0 && {
-            key: "enquiries",
-            title: `${counts.enquiries} new enquir${counts.enquiries > 1 ? "ies" : "y"}`,
-            text: "Waiting in the general enquiry inbox",
-            href: PSB_ROUTES.enquiries,
-            icon: "mail",
-        },
-        counts.drafts > 0 && {
-            key: "drafts",
-            title: `${counts.drafts} draft${counts.drafts > 1 ? "s" : ""} not published`,
-            text: "Review them on the dashboard",
-            href: PSB_ROUTES.dashboard,
-            icon: "about",
-        },
-    ].filter(Boolean);
-
-    function handleLogout() {
-        router.post(SHARED.logout);
-    }
-
-    function handleSearch(event) {
-        event.preventDefault();
-        if (results[0]) router.visit(results[0].href);
-    }
+    const notifications = config.notifications(counts);
 
     return (
         <header className="psb-topbar">
-            {/* LEFT: search (jumps to any admin page) */}
-            <form className="psb-search" onSubmit={handleSearch} data-psb-menu>
+            {/* LEFT: search jumps to any admin page */}
+            <form
+                className="psb-search"
+                onSubmit={(event) => {
+                    event.preventDefault();
+                    if (results[0]) router.visit(results[0].href);
+                }}
+                data-psb-menu
+            >
                 <Icon name="search" size={19} />
-
                 <input
                     ref={searchRef}
                     type="search"
@@ -406,7 +515,6 @@ export function PSBTopbar() {
                     aria-label="Search admin pages"
                     autoComplete="off"
                 />
-
                 <kbd>⌘ K</kbd>
 
                 {searchOpen && search.trim() && (
@@ -427,10 +535,9 @@ export function PSBTopbar() {
 
             {/* RIGHT */}
             <div className="psb-topbar-right">
-                {/* Super Admin mode: only Super Admin sees this while inside PSB */}
                 {isSuper && (
                     <div className="psb-mode">
-                        <span className="psb-mode-label">Super Admin mode · PSB</span>
+                        <span className="psb-mode-label">Super Admin mode · {config.shortName}</span>
                         <Link href={SHARED.console} className="psb-mode-back">
                             <Icon name="back" size={14} />
                             Console
@@ -438,7 +545,6 @@ export function PSBTopbar() {
                     </div>
                 )}
 
-                {/* View public site */}
                 {publicUrl && (
                     <a
                         href={publicUrl}
@@ -452,75 +558,8 @@ export function PSBTopbar() {
                     </a>
                 )}
 
-                {/* WORKSPACE SWITCHER (Super Admin only: site admins never see other workspaces) */}
-                {isSuper && (
-                    <div className="psb-menu-wrap" data-psb-menu>
-                        <button
-                            type="button"
-                            className={`psb-ws-button ${openMenu === "workspace" ? "is-active" : ""}`}
-                            onClick={() => toggle("workspace")}
-                            aria-expanded={openMenu === "workspace"}
-                            aria-haspopup="menu"
-                        >
-                            <Icon name="grid" size={17} />
-                            <span className="psb-ws-name">PSB</span>
-                            <Icon name="down" size={15} />
-                        </button>
-
-                        {openMenu === "workspace" && (
-                            <div className="psb-dropdown psb-ws-dropdown" role="menu">
-                                <div className="psb-dd-header">
-                                    <div>
-                                        <h3>Switch workspace</h3>
-                                        <p>Open any site as Super Admin</p>
-                                    </div>
-                                </div>
-
-                                <div className="psb-ws-list">
-                                    <Link href={SHARED.console} className="psb-ws-item" role="menuitem">
-                                        <span className="psb-ws-dot tone-super" />
-                                        <span className="psb-ws-item-text">
-                                            <strong>Super Admin Console</strong>
-                                            <small>{SHARED.console}</small>
-                                        </span>
-                                    </Link>
-
-                                    <Link href={PSB_ROUTES.dashboard} className="psb-ws-item is-selected" role="menuitem">
-                                        <span className="psb-ws-dot tone-psb" />
-                                        <span className="psb-ws-item-text">
-                                            <strong>Perlis Airspace Sandbox</strong>
-                                            <small>{PSB_ROUTES.dashboard}</small>
-                                        </span>
-                                        <Icon name="check" size={16} />
-                                    </Link>
-
-                                    <Link href={SHARED.coeuas} className="psb-ws-item" role="menuitem">
-                                        <span className="psb-ws-dot tone-coeuas" />
-                                        <span className="psb-ws-item-text">
-                                            <strong>COE-UAS</strong>
-                                            <small>{SHARED.coeuas}</small>
-                                        </span>
-                                    </Link>
-
-                                    <div className="psb-ws-item is-reserved" aria-disabled="true">
-                                        <span className="psb-ws-dot tone-vertiport" />
-                                        <span className="psb-ws-item-text">
-                                            <strong>Vertiport Malaysia</strong>
-                                            <small>Reserved for Phase 2</small>
-                                        </span>
-                                    </div>
-                                </div>
-
-                                <div className="psb-dd-divider" />
-
-                                <Link href={SHARED.workspaces} className="psb-dd-item" role="menuitem">
-                                    <Icon name="settings" size={18} />
-                                    <span>Manage sites and status</span>
-                                </Link>
-                            </div>
-                        )}
-                    </div>
-                )}
+                {/* WORKSPACE SWITCHER: Super Admin only */}
+                {isSuper && <WorkspaceSwitcher current={config.key} />}
 
                 {/* NOTIFICATIONS */}
                 <div className="psb-menu-wrap" data-psb-menu>
@@ -540,26 +579,22 @@ export function PSBTopbar() {
                             <div className="psb-dd-header">
                                 <div>
                                     <h3>Notifications</h3>
-                                    <p>New work for the PSB website</p>
+                                    <p>New work for the {config.shortName} website</p>
                                 </div>
                                 <span className="psb-notification-count">{notifications.length}</span>
                             </div>
 
                             {notifications.length === 0 ? (
                                 <div className="psb-notification-empty">
-                                    <div className="psb-notification-empty-icon">
-                                        <Icon name="bell" size={22} />
-                                    </div>
+                                    <div className="psb-notification-empty-icon"><Icon name="bell" size={22} /></div>
                                     <strong>You're all caught up</strong>
-                                    <p>No new applications or enquiries.</p>
+                                    <p>Nothing new right now.</p>
                                 </div>
                             ) : (
                                 <div className="psb-notification-list">
                                     {notifications.map((item) => (
                                         <Link key={item.key} href={item.href} className="psb-notification-item">
-                                            <span className="psb-notification-item-icon">
-                                                <Icon name={item.icon} size={17} />
-                                            </span>
+                                            <span className="psb-notification-item-icon"><Icon name={item.icon} size={17} /></span>
                                             <span>
                                                 <strong>{item.title}</strong>
                                                 <small>{item.text}</small>
@@ -581,7 +616,6 @@ export function PSBTopbar() {
                         aria-expanded={openMenu === "profile"}
                     >
                         <div className="psb-avatar">{initials}</div>
-
                         <div className="psb-profile-info">
                             <strong>{displayName}</strong>
                             <span>{email || roleLabel}</span>
@@ -601,19 +635,18 @@ export function PSBTopbar() {
 
                             <div className="psb-dd-divider" />
 
-                            <Link href={PSB_ROUTES.account} className="psb-dd-item">
+                            <Link href={config.routes.account} className="psb-dd-item">
                                 <Icon name="user" size={18} />
                                 <span>My Account</span>
                             </Link>
-
-                            <Link href={PSB_ROUTES.activity} className="psb-dd-item">
+                            <Link href={config.routes.activity} className="psb-dd-item">
                                 <Icon name="activity" size={18} />
                                 <span>My Activity Log</span>
                             </Link>
 
                             <div className="psb-dd-divider" />
 
-                            <button type="button" className="psb-dd-item psb-logout-item" onClick={handleLogout}>
+                            <button type="button" className="psb-dd-item psb-logout-item" onClick={() => router.post(SHARED.logout)}>
                                 <Icon name="logout" size={18} />
                                 <span>Sign Out</span>
                             </button>
@@ -626,15 +659,14 @@ export function PSBTopbar() {
 }
 
 /* ------------------------------------------------------------------ */
-/* SHELL: sidebar + topbar + page content                              */
-/* Usage:  <NavigationBar> ...page... </NavigationBar>                 */
+/* SHELL                                                               */
 /* ------------------------------------------------------------------ */
-export default function NavigationBar({ children }) {
+function AdminShell({ config, children }) {
     const { url } = usePage();
 
     const [collapsed, setCollapsed] = useState(() => {
         try {
-            return localStorage.getItem("psb-sidebar-collapsed") === "1";
+            return localStorage.getItem(config.storageKey) === "1";
         } catch {
             return false;
         }
@@ -643,15 +675,13 @@ export default function NavigationBar({ children }) {
 
     useEffect(() => {
         try {
-            localStorage.setItem("psb-sidebar-collapsed", collapsed ? "1" : "0");
+            localStorage.setItem(config.storageKey, collapsed ? "1" : "0");
         } catch {
             /* storage unavailable: ignore */
         }
-    }, [collapsed]);
+    }, [collapsed, config.storageKey]);
 
-    useEffect(() => {
-        setMobileOpen(false);
-    }, [url]);
+    useEffect(() => setMobileOpen(false), [url]);
 
     useEffect(() => {
         const onKey = (event) => event.key === "Escape" && setMobileOpen(false);
@@ -660,20 +690,15 @@ export default function NavigationBar({ children }) {
     }, []);
 
     return (
-        <div className={`psb-shell ${collapsed ? "is-collapsed" : ""}`}>
-            {/* floating toggle (small screens) */}
-            <button
-                type="button"
-                className="psb-sidebar-toggle"
-                onClick={() => setMobileOpen(true)}
-                aria-label="Open menu"
-            >
+        <div className={`psb-shell ${collapsed ? "is-collapsed" : ""}`} data-site={config.key}>
+            <button type="button" className="psb-sidebar-toggle" onClick={() => setMobileOpen(true)} aria-label="Open menu">
                 <Icon name="menu" size={22} />
             </button>
 
             {mobileOpen && <div className="psb-overlay" onClick={() => setMobileOpen(false)} />}
 
-            <PSBSidebar
+            <Sidebar
+                config={config}
                 collapsed={collapsed}
                 onToggleCollapse={() => setCollapsed((value) => !value)}
                 mobileOpen={mobileOpen}
@@ -681,9 +706,13 @@ export default function NavigationBar({ children }) {
             />
 
             <div className="psb-main">
-                <PSBTopbar />
+                <Topbar config={config} />
                 <main className="psb-content">{children}</main>
             </div>
         </div>
     );
+}
+
+export default function NavigationBar({ children }) {
+    return <AdminShell config={PSB_CONFIG}>{children}</AdminShell>;
 }

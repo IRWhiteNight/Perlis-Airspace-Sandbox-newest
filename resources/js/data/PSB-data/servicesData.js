@@ -1,238 +1,335 @@
-/* ==========================================================
-   SERVICES DATA  —  edit THIS file, not Services.jsx
-   Source: Sandbox_Website.xlsx → "Services" sheet (service names + activities),
-           with supporting wording from the "FAQ" and "CTA" sheets.
-==========================================================
+/* ============================================================
+   PSB SERVICES DATA
+   resources/js/data/PSB-data/servicesData.js
 
-   HOW TO MAINTAIN
-   ─────────────────────────────────────────────────────────
-   • Change text       → edit the strings below.
-   • Add a service     → copy one block in `services`, change `id`, `title`, `summary`, `activities`.
-   • Remove / reorder  → delete or move a block. Numbers and slide count update automatically.
-   • Highlight a word  → put *asterisks* around it (hero + apply titles only).
-   • Add a real image  → put the file in  public/images/services/  and write its path:
-                           images: [
-                               { src: '/images/services/application-1.jpg', alt: 'Team reviewing documents' },  // large
-                               { src: '/images/services/application-2.jpg', alt: '...' },                       // small
-                               { src: '/images/services/application-3.jpg', alt: '...' },                       // small
-                           ]
-                         Leave `src: ''` (or the whole list empty) to keep the temporary placeholder photo.
-   • Placeholder style → set `placeholders.mode` below:
-                           'photo' = random sample photos from the internet (default)
-                           'box'   = labelled empty boxes (shows what image to add)
-========================================================== */
+   One source of truth for BOTH:
+   - the public page   (Services.jsx  -> reads the named exports at the bottom)
+   - the admin editor  (AdminPSBServices.jsx -> edits defaultServicesContent)
 
-export const placeholders = { mode: 'photo' }; // 'photo' | 'box'
+   Words between *stars* become yellow highlighted words.
+   ============================================================ */
 
-/* Temporary sample photos (picsum.photos). Same seed = same photo every time. */
-export const placeholderImage = (seed, w = 1200, h = 800) =>
+const clone = (v) => JSON.parse(JSON.stringify(v));
+const safe = (v) => String(v ?? "");
+
+export const createId = (prefix = "id") =>
+    `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+
+const emptyImg = (alt = "") => ({ src: "", alt });
+
+/* ---------- helpers used by the admin ---------- */
+
+export const createActivity = () => ({
+    id: createId("act"),
+    name: "New activity",
+    detail: "Describe this activity in one sentence.",
+});
+
+export const createService = () => ({
+    id: createId("service"),
+    title: "New service",
+    summary: "Write one or two sentences about this service.",
+    images: [emptyImg(), emptyImg(), emptyImg()],
+    activities: [createActivity()],
+});
+
+/* ---------- default services (edit freely in the admin) ---------- */
+
+const svc = (id, title, summary, acts) => ({
+    id,
+    title,
+    summary,
+    images: [1, 2, 3].map((n) => emptyImg(`${title}: photo ${n}`)),
+    activities: acts.map(([name, detail], i) => ({
+        id: `${id}-a${i + 1}`,
+        name,
+        detail,
+    })),
+});
+
+const defaultServices = [
+    svc(
+        "application-regulatory",
+        "Application & Regulatory Facilitation",
+        "Helps you prepare a complete application and coordinates with the relevant authorities.",
+        [
+            ["Application guidance", "Step-by-step help with the application process and forms."],
+            ["Document review", "We check your documents before you submit them."],
+            ["Regulatory coordination", "Coordination with CAAM and other relevant agencies."],
+            ["Approval tracking", "We keep you updated on the status of your approvals."],
+        ]
+    ),
+    svc(
+        "test-planning",
+        "Test Planning & Operational Support",
+        "Turns your test objective into a workable plan.",
+        [
+            ["Test plan development", "Define objectives, success measures and expected outcomes."],
+            ["Flight profile design", "Plan routes, altitudes and test conditions."],
+            ["Roles and procedures", "Agree who does what before, during and after testing."],
+            ["Operational coordination", "We coordinate people and activities on test days."],
+        ]
+    ),
+    svc(
+        "infrastructure-site",
+        "Infrastructure & Site Support",
+        "Access to sandbox test zones and ground facilities.",
+        [
+            ["Sandbox test zones", "Access to designated testing areas, subject to approval."],
+            ["Landing and staging areas", "Space to launch, land and prepare your aircraft."],
+            ["Ground facilities", "Basic site facilities for your team and equipment."],
+            ["Site access and logistics", "Help with entry, transport and equipment handling."],
+        ]
+    ),
+    svc(
+        "airspace-coordination",
+        "Airspace & Traffic Coordination",
+        "Keeps your flights organised and safely separated from other air traffic.",
+        [
+            ["Airspace notification", "We help notify the right parties before your flights."],
+            ["Flight scheduling", "Book test windows that avoid conflicts."],
+            ["Live coordination", "Support from our team while testing is under way."],
+            ["Contingency procedures", "Agreed steps if something does not go to plan."],
+        ]
+    ),
+    svc(
+        "safety-risk",
+        "Safety & Risk Management",
+        "Practical help to identify risks and keep every test safe.",
+        [
+            ["Risk assessment support", "Identify hazards and plan how to reduce them."],
+            ["Safety briefings", "Briefings for your crew before each test."],
+            ["Emergency response", "Coordination with emergency services if needed."],
+            ["Incident reporting", "Clear process to report and learn from incidents."],
+        ]
+    ),
+    svc(
+        "technical-engineering",
+        "Technical & Engineering Support",
+        "Technical help on site so your team can focus on the test.",
+        [
+            ["Equipment checks", "Pre-test checks of your equipment and systems."],
+            ["Communications and tracking", "Radio, tracking and monitoring support."],
+            ["Power and charging", "Charging and power support at the site."],
+            ["On-site troubleshooting", "Quick help when technical problems appear."],
+        ]
+    ),
+    svc(
+        "data-analysis",
+        "Data & Performance Analysis",
+        "Turns test data into results you can understand and share.",
+        [
+            ["Flight data collection", "Capture the data you need during each test."],
+            ["Performance reports", "Clear reports on how your system performed."],
+            ["Data sharing guidance", "Advice on sharing data with partners and regulators."],
+            ["Lessons-learned review", "Review what worked and what to improve."],
+        ]
+    ),
+    svc(
+        "training-capability",
+        "Training & Capability Building",
+        "Builds the skills of your team and local partners.",
+        [
+            ["Operator briefings", "Introduction to site rules and procedures."],
+            ["Workshops", "Hands-on sessions on testing and safe operations."],
+            ["Safety orientation", "Basic safety training for all participants."],
+            ["Mentoring", "Guidance for first-time participants."],
+        ]
+    ),
+    svc(
+        "demonstration-engagement",
+        "Demonstration & Public Engagement",
+        "Showcase your technology to officials, partners and the community.",
+        [
+            ["Showcase events", "Plan and host public or invited demonstrations."],
+            ["Stakeholder visits", "Host visits from agencies, investors and partners."],
+            ["Media support", "Help with announcements and communications."],
+            ["Community engagement", "Open days and talks with the local community."],
+        ]
+    ),
+    svc(
+        "partnership-business",
+        "Partnership & Business Support",
+        "Connects you with the people who can help you grow.",
+        [
+            ["Industry introductions", "Meet other participants, suppliers and operators."],
+            ["Agency and investor links", "Introductions to government and funding partners."],
+            ["Research collaboration", "Connect with universities and research groups."],
+            ["Pathway to operations", "Guidance on moving from testing to real services."],
+        ]
+    ),
+];
+
+/* ---------- default page content ---------- */
+
+export const defaultServicesContent = {
+    hero: {
+        slogan: "AAM Sandbox Perlis",
+        title: "Ten ways we *support your testing*",
+        lede:
+            "From your first application to a public demonstration, the AAM Sandbox Perlis provides the support participants need to plan, run and showcase their activities.",
+        primaryCta: "Explore the services",
+        secondaryCta: "Apply to Participate",
+        mediaType: "image", // "image" or "video"
+        background: { src: "", alt: "AAM Sandbox Perlis test site" },
+        video: { src: "", poster: "" },
+    },
+
+    strip: [
+        emptyImg("Test aircraft at the sandbox"),
+        emptyImg("Operations team at work"),
+        emptyImg("Drone flying over the test zone"),
+    ],
+
+    overview: {
+        title: "All *ten services*",
+        lede:
+            "Select any service to jump straight to it, or keep scrolling to explore the support available.",
+    },
+
+    labels: {
+        includes: "What's included",
+        serviceOf: "Service",
+        activities: "activities",
+    },
+
+    services: defaultServices,
+
+    apply: {
+        title: "Ready to use *these services?*",
+        lede:
+            "Participating starts with an Expression of Interest. Our team then works with you through each step.",
+        steps: [
+            "Submit your Expression of Interest",
+            "Define your test activity with our team",
+            "Review and approval",
+            "Run your testing in the sandbox",
+        ],
+        buttonLabel: "Apply to Participate",
+        href: "/apply",
+        image: emptyImg("Participants at the sandbox"),
+    },
+
+    seo: {
+        title: "Services | Perlis Airspace Sandbox",
+        description:
+            "Explore the services supporting testing in the Perlis Airspace Sandbox.",
+        image: "",
+        canonical: "/services",
+    },
+};
+
+/* ---------- make any saved/partial data safe to use ---------- */
+
+export function normalizeContent(value) {
+    const d = clone(defaultServicesContent);
+    const v = value || {};
+    const img = (o, fb = emptyImg()) => ({ ...fb, ...(o || {}) });
+
+    return {
+        hero: {
+            ...d.hero,
+            ...(v.hero || {}),
+            background: img(v.hero?.background, d.hero.background),
+            video: { ...d.hero.video, ...(v.hero?.video || {}) },
+        },
+        strip: Array.isArray(v.strip) ? v.strip.map((i) => img(i)) : d.strip,
+        overview: { ...d.overview, ...(v.overview || {}) },
+        labels: { ...d.labels, ...(v.labels || {}) },
+        services:
+            Array.isArray(v.services) && v.services.length
+                ? v.services.map((s) => ({
+                      id: s.id || createId("service"),
+                      title: safe(s.title),
+                      summary: safe(s.summary),
+                      images: [0, 1, 2].map((i) => img(s.images?.[i])),
+                      activities: (s.activities || []).map((a) => ({
+                          id: a.id || createId("act"),
+                          name: safe(a.name),
+                          detail: safe(a.detail),
+                      })),
+                  }))
+                : d.services,
+        apply: {
+            ...d.apply,
+            ...(v.apply || {}),
+            steps: Array.isArray(v.apply?.steps) ? v.apply.steps : d.apply.steps,
+            image: img(v.apply?.image, d.apply.image),
+        },
+        seo: { ...d.seo, ...(v.seo || {}) },
+    };
+}
+
+/* ---------- convert CMS content -> the shape Services.jsx uses ---------- */
+
+export function buildPublicModel(content) {
+    const c = normalizeContent(content);
+    const useVideo = c.hero.mediaType === "video" && c.hero.video.src;
+
+    return {
+        services: c.services.map((s) => ({
+            id: s.id,
+            title: s.title,
+            summary: s.summary,
+            images: s.images,
+            activities: s.activities.map((a) => ({ name: a.name, detail: a.detail })),
+        })),
+        hero: {
+            slogan: c.hero.slogan,
+            title: c.hero.title,
+            lede: c.hero.lede,
+            primaryCta: c.hero.primaryCta,
+            secondaryCta: c.hero.secondaryCta,
+        },
+        overview: c.overview,
+        labels: c.labels,
+        apply: {
+            title: c.apply.title,
+            lede: c.apply.lede,
+            steps: c.apply.steps,
+            href: c.apply.href,
+            buttonLabel: c.apply.buttonLabel,
+        },
+        pageImages: {
+            background: c.hero.background,
+            strip: c.strip,
+            apply: c.apply.image,
+            video: useVideo
+                ? {
+                      src: c.hero.video.src,
+                      poster: c.hero.video.poster || c.hero.background.src || "",
+                  }
+                : null,
+        },
+    };
+}
+
+/* ---------- placeholder photos used when no image is set ---------- */
+
+export const placeholders = { mode: "photo" };
+
+export const placeholderImage = (seed, w = 1600, h = 1000) =>
     `https://picsum.photos/seed/${encodeURIComponent(seed)}/${w}/${h}`;
 
-/* Banner + closing slide images */
-export const pageImages = {
-    background: { src: '', alt: 'AAM Sandbox Perlis test site' },   // full-screen banner picture
-    strip: [                                                          // 4 small pictures on the banner
-        { src: '', alt: 'Flight testing' },
-        { src: '', alt: 'Ground infrastructure' },
-        { src: '', alt: 'Operations team' },
-        { src: '', alt: 'Demonstration event' },
-    ],
-    apply: { src: '', alt: 'Participants at the sandbox' },           // closing slide picture
+/* ---------- named exports read by the current Services.jsx ---------- */
+
+const publicModel = buildPublicModel(defaultServicesContent);
+
+export const { services, hero, overview, labels, apply, pageImages } = publicModel;
+
+/* ---------- admin defaults ---------- */
+
+export const defaultServicesMeta = {
+    status: "published",
+    publishedAt: null,
+    scheduledAt: null,
+    hasUnpublishedChanges: false,
+    updatedBy: "Administrator",
+    updatedAt: null,
 };
 
-export const hero = {
-    slogan: 'AAM Sandbox Perlis',
-    title: 'Ten ways we *support your testing*',
-    lede: 'From your first application to a public demonstration, the AAM Sandbox Perlis provides the support participants need to plan, run and showcase their activities.',
-    primaryCta: 'Explore the services',
-    secondaryCta: 'Apply to Participate',
-};
+export const defaultServicesCatalog = { media: [] };
+export const defaultServicesHistory = [];
+export const defaultServicesLiveUrl = "/services";
 
-export const overview = {
-    title: 'All *ten services*',
-    lede: 'Select any service to jump straight to it, or keep scrolling to go through them in order.',
-};
-
-export const labels = {
-    serviceOf: 'Service',      // eyebrow: "Service 01 / 10"
-    includes: 'What this service includes',
-    activities: 'activities',
-};
-
-export const apply = {
-    title: 'Ready to use *these services?*',
-    lede: 'Participating starts with an Expression of Interest. Our team then works with you through each step.',
-    steps: ['Submit interest', 'Define activity', 'Review & approval', 'Execute'],
-    buttonLabel: 'Apply to Participate',
-    href: '/apply', // ← change to your real application route
-};
-
-export const services = [
-    {
-        id: 'application-regulatory-facilitation',
-        title: 'Application & Regulatory Facilitation',
-        summary:
-            'Helps you prepare and submit a complete application and coordinates with the relevant authorities. All activities must comply with applicable aviation regulations, and participants remain responsible for obtaining the necessary approvals.',
-        activities: [
-            { name: 'Application guidance', detail: 'Guidance on how to apply and what the application process involves.' },
-            { name: 'Coordination with Civil Aviation Authority of Malaysia', detail: 'The sandbox facilitates coordination with CAAM and other relevant agencies.' },
-            { name: 'Documentation review (e.g. safety case, ops concept)', detail: 'Your supporting documents are reviewed before they go forward for assessment.' },
-            { name: 'Pre-submission checks', detail: 'A completeness check before you submit, since approval time depends on how complete the submission is.' },
-        ],
-        images: [
-            { src: '', alt: 'Team reviewing application documents' },
-            { src: '', alt: 'Regulatory coordination meeting' },
-            { src: '', alt: 'Safety case paperwork' },
-        ],
-    },
-    {
-        id: 'test-planning-operational-support',
-        title: 'Test Planning & Operational Support',
-        summary:
-            'Turns your test objective into a workable plan, then coordinates the airspace, site time and people needed to carry it out.',
-        activities: [
-            { name: 'Test plan development', detail: 'Define the test objective, activities and expected outcomes for your proposed testing.' },
-            { name: 'Operational coordination', detail: 'Align everyone involved in the activity so the day runs as planned.' },
-            { name: 'Airspace / site usage planning', detail: 'Plan which parts of the sandbox airspace and site your activity will use.' },
-            { name: 'Scheduling support', detail: 'Help fitting your testing into the sandbox schedule alongside other participants.' },
-        ],
-        images: [
-            { src: '', alt: 'Test plan on a planning table' },
-            { src: '', alt: 'Operations coordination' },
-            { src: '', alt: 'Site and airspace map' },
-        ],
-    },
-    {
-        id: 'infrastructure-site-support',
-        title: 'Infrastructure & Site Support',
-        summary:
-            'Gives participants access to the sandbox test zones and the ground facilities needed on site. Access to designated testing areas is subject to approval.',
-        activities: [
-            { name: 'Access to sandbox test zones', detail: 'Use of the designated testing areas, subject to approval.' },
-            { name: 'Ground infrastructure (vertiport, landing area, staging)', detail: 'Ground facilities for landing, take-off and preparing aircraft and equipment.' },
-            { name: 'Power / charging support (if available)', detail: 'Power and charging for your equipment, where available.' },
-            { name: 'Site logistics coordination', detail: 'Help getting people, equipment and materials to and around the site.' },
-        ],
-        images: [
-            { src: '', alt: 'Sandbox test zone' },
-            { src: '', alt: 'Vertiport and landing area' },
-            { src: '', alt: 'Charging and staging area' },
-        ],
-    },
-    {
-        id: 'system-integration-support',
-        title: 'System Integration Support',
-        summary:
-            'Supports connecting your systems with the communication and traffic-management systems in the sandbox, and with the systems of other participants.',
-        activities: [
-            { name: 'UTM / communication system integration', detail: 'Integrate your system with the UTM and communication systems used in the sandbox.' },
-            { name: 'Data interface support', detail: 'Help with the data interfaces between your system and other systems.' },
-            { name: 'Multi-system coordination', detail: 'Coordinate several systems working together during a test.' },
-        ],
-        images: [
-            { src: '', alt: 'UTM control screens' },
-            { src: '', alt: 'Communication equipment' },
-            { src: '', alt: 'Engineers integrating systems' },
-        ],
-    },
-    {
-        id: 'safety-risk-management-support',
-        title: 'Safety & Risk Management Support',
-        summary:
-            'Safety is a key requirement for every sandbox activity. This service helps you show adequate safety planning, risk assessment and mitigation, and clear operational procedures.',
-        activities: [
-            { name: 'Risk assessment guidance', detail: 'Guidance on identifying the risks of your activity and how to mitigate them.' },
-            { name: 'Safety case support', detail: 'Support preparing the safety case that forms part of your application.' },
-            { name: 'Operational safety planning', detail: 'Plan the procedures and controls for operating safely.' },
-            { name: 'Incident reporting framework', detail: 'A framework for reporting incidents if they occur.' },
-        ],
-        images: [
-            { src: '', alt: 'Safety briefing on site' },
-            { src: '', alt: 'Risk assessment workshop' },
-            { src: '', alt: 'Safety equipment' },
-        ],
-    },
-    {
-        id: 'testing-execution-monitoring',
-        title: 'Testing Execution & Monitoring',
-        summary:
-            'Supports the testing itself, with coordination on site, monitoring of what is happening, and a record of what was tested.',
-        activities: [
-            { name: 'On-site coordination', detail: 'A point of coordination on the test site while your activity runs.' },
-            { name: 'Monitoring of activities', detail: 'Activities are monitored as they take place.' },
-            { name: 'Compliance oversight', detail: 'Oversight that the activity stays within applicable regulations and approvals.' },
-            { name: 'Test documentation', detail: 'Documentation of what was tested and how.' },
-        ],
-        images: [
-            { src: '', alt: 'Live flight test' },
-            { src: '', alt: 'Monitoring station' },
-            { src: '', alt: 'Test documentation' },
-        ],
-    },
-    {
-        id: 'data-collection-reporting-support',
-        title: 'Data Collection & Reporting Support',
-        summary:
-            'Helps you capture and report what your test produced. Participants retain ownership of their proprietary data and intellectual property; any data-sharing requirements are clarified during the application and agreement process.',
-        activities: [
-            { name: 'Data capture frameworks', detail: 'A structured way to capture data during your testing.' },
-            { name: 'Performance reporting', detail: 'Reporting on how your aircraft, system or operation performed.' },
-            { name: 'Test outcome documentation', detail: 'A written record of the outcomes of your test.' },
-            { name: 'Insights generation (optional)', detail: 'Optional analysis that turns the results into insights.' },
-        ],
-        images: [
-            { src: '', alt: 'Flight data on screen' },
-            { src: '', alt: 'Performance report' },
-            { src: '', alt: 'Data analysis' },
-        ],
-    },
-    {
-        id: 'industry-collaboration-partner-matching',
-        title: 'Industry Collaboration & Partner Matching',
-        summary:
-            'Connects participants with local partners and research institutions. The programme is supported by UniMAP, MRANTI, NAICO, MIGHT, CAAM and MOF, and works with national and international collaborators such as EHANG, TCAB and MHS Aviation.',
-        activities: [
-            { name: 'Matching with local partners', detail: 'Introductions to local partners relevant to your activity.' },
-            { name: 'Access to research institutions', detail: 'A route to universities and research bodies in the ecosystem.' },
-            { name: 'Joint testing opportunities', detail: 'Opportunities to test together with other participants and hosts.' },
-        ],
-        images: [
-            { src: '', alt: 'Partners meeting' },
-            { src: '', alt: 'Research institution lab' },
-            { src: '', alt: 'Joint test with partners' },
-        ],
-    },
-    {
-        id: 'training-capability-development',
-        title: 'Training & Capability Development',
-        summary:
-            'Builds the skills participants need to operate in the sandbox, from operations and safety to familiarity with the systems in use.',
-        activities: [
-            { name: 'Operational training', detail: 'Training for the people who will carry out your operations.' },
-            { name: 'Safety training', detail: 'Training on the safety requirements of sandbox activities.' },
-            { name: 'System familiarisation', detail: 'Getting to know the sandbox systems before you test.' },
-            { name: 'Workshops', detail: 'Workshops to develop skills and share knowledge.' },
-        ],
-        images: [
-            { src: '', alt: 'Operational training session' },
-            { src: '', alt: 'Safety training' },
-            { src: '', alt: 'Workshop' },
-        ],
-    },
-    {
-        id: 'demonstration-showcase-support',
-        title: 'Demonstration & Showcase Support',
-        summary:
-            'Helps you present your results to stakeholders and, where applicable, to the wider public.',
-        activities: [
-            { name: 'Demo event coordination', detail: 'Help organising a demonstration of your technology.' },
-            { name: 'Stakeholder engagement sessions', detail: 'Sessions to bring stakeholders together around your demonstration.' },
-            { name: 'Media exposure (if applicable)', detail: 'Media coverage of your activity, where applicable.' },
-        ],
-        images: [
-            { src: '', alt: 'Public demonstration' },
-            { src: '', alt: 'Stakeholder session' },
-            { src: '', alt: 'Media coverage' },
-        ],
-    },
-];
+export default defaultServicesContent;

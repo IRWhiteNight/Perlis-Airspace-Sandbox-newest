@@ -1,1197 +1,1814 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { router, usePage } from "@inertiajs/react";
+import {
+    createContext,
+    useCallback,
+    useContext,
+    useEffect,
+    useMemo,
+    useRef,
+    useState,
+} from "react";
+
+import { Head, router, usePage } from "@inertiajs/react";
+
 import "../../../css/admin-PSB-css/admin-services.css";
 
-/* ====================================================================
-   PSB ADMIN → SERVICES EDITOR                    /admin/psb/services
+import {
+    createId,
+    createActivity,
+    createService,
+    normalizeContent,
+    defaultServicesContent,
+    defaultServicesMeta,
+    defaultServicesCatalog,
+    defaultServicesHistory,
+    defaultServicesLiveUrl,
+    placeholders,
+    placeholderImage,
+} from "../../data/PSB-data/servicesData";
 
-   Site map (PSB workspace → "Services"):  10 service offerings (list, detail, order)
-   Data: psb_services (icon_media_id, title, slug, summary, description, sort_order, status)
-         pages / page_sections for the heading and button, media_assets for the icon.
-   Common screens from the document: list with search / filter by status / sort,
-   create / edit form, draft + preview + publish, schedule, reorder (drag),
-   delete to Trash, History tab (audit_logs). Files always come from media_assets.
+/* ============================================================
+   PSB ADMIN SERVICES EDITOR
+   /admin/psb/services
 
-   LIVE PREVIEW: the panel on the right has two views
-     • Draft preview  - the public page built from what is on screen (unsaved edits too).
-                        Click any card to edit that service.
-     • Live site      - the real public page (/services) in a frame; reloads after publishing
+   Same design as the Contact and Enquiries editor:
+   heading + status pills, numbered step tabs, one card per step with
+   foldable blocks, a sticky "unsaved changes" bar, and the REAL
+   /services page on the right with a yellow "Showing: ..." bar.
 
-   SAMPLE DATA: the page works today (changes stay on screen only). Return an Inertia prop
-   named `services` and it switches to LIVE mode:
+   How it works (for the person maintaining this file):
+   - Left: simple forms.  Right: the REAL /services page in an iframe.
+   - Every input has a "target" (e.g. hero.title). Clicking an input
+     scrolls the live page to that spot and highlights it in yellow.
+   - Typing updates the live page instantly (unsaved draft).
+   - Clicking something in the live page jumps to its input.
+   ============================================================ */
 
-   Route::get('/admin/psb/services', fn () =>
-       Inertia::render('admin-PSB/AdminPSBServices')
-   );
+const BASE = "/admin/psb";
 
-   Inertia::render('admin-PSB/AdminPSBServices', [
-       'services' => [
-           'content' => [...],   // same shape as `sampleContent` below
-           'meta'    => [...],   // status, publishedAt, scheduledAt, hasUnpublishedChanges, updatedBy, updatedAt
-           'catalog' => ['media' => []],   // media_assets (images)
-           'history' => [...],   // audit_logs rows for these records
-           'liveUrl' => '/services',       // optional, public page address
-       ],
-   ]);
-
-   LIVE mode requests are listed in ENDPOINTS. The controller must write audit_logs.
-==================================================================== */
-
-const BASE = "/admin/psb"; // keep in sync with psbRoutes.js
 const ENDPOINTS = {
-    save: `${BASE}/services`, // PUT   { content }            save as draft
-    publish: `${BASE}/services/publish`, // POST  { content }            save + publish now
-    schedule: `${BASE}/services/schedule`, // POST  { content, at }        save + publish later
-    unpublish: `${BASE}/services/unpublish`, // POST
-    upload: `${BASE}/media-library/upload`, // POST  multipart { file }
-};
-const DEFAULT_LIVE_URL = "/services";
-
-/* the public Services page is designed for ten offerings */
-const LIMIT = 10;
-
-const STATUS = [
-    { value: "published", label: "Published", tone: "ok" },
-    { value: "draft", label: "Draft", tone: "off" },
-];
-const STATUS_BY = Object.fromEntries(STATUS.map((s) => [s.value, s]));
-
-const MIN = 60 * 1000;
-const NOW = Date.now();
-const minsAgo = (m) => new Date(NOW - m * MIN).toISOString();
-let counter = 0;
-const uid = () => `n${Date.now().toString(36)}${(counter += 1)}`;
-
-/* ------------------------------ sample data ------------------------------ */
-
-const svc = (id, title, summary, description, mediaId) => ({ id, title, slug: slugifyStatic(title), slugAuto: true, status: "published", summary, description, mediaId });
-function slugifyStatic(t) { return t.toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80); }
-
-const sampleContent = {
-    page: {
-        visible: true,
-        heading: "Ten ways we *support your test.*",
-        intro: "From the first application to the final report, the programme team supports every activity in the sandbox.",
-        ctaLabel: "Apply to Participate",
-        ctaUrl: "/apply-to-participate",
-    },
-    items: [
-        svc("v1", "Application and regulatory facilitation", "Guidance through applications, approvals and engagement with the relevant authorities.", "We help you prepare your application, understand what the regulators expect and stay in step with every approval.\nThe programme team coordinates with the relevant authorities so your activity is cleared before it flies.", 21),
-        svc("v2", "Test planning and operational support", "Help designing test plans, flight profiles and operating procedures.", "Work with our team to turn an idea into a safe, measurable test: objectives, flight profiles, roles and procedures.", 22),
-        svc("v3", "Infrastructure and site support", "Access to test areas, landing areas, hangars and ground support.", "Use the mock-up aerodrome, test areas, hangars and ground support equipment at the sandbox site.", 23),
-        svc("v4", "System integration support", "Support integrating aircraft, payloads, communications and traffic management systems.", "Integrate and validate the systems that make safe low-altitude operations possible, from payloads to unmanned traffic management.", 24),
-        svc("v5", "Safety and risk management support", "Risk assessment, safety cases and safety oversight for every activity.", "Every activity is reviewed for risk. We help you build the safety case and keep safety oversight in place from briefing to landing.", 25),
-        svc("v6", "Testing execution and monitoring", "Coordinated execution of approved tests with live monitoring.", "Approved activities are scheduled and coordinated. The team monitors each test in real time and records what happened.", 26),
-        svc("v7", "Data collection and reporting support", "Capture, analysis and reporting of flight and operational data.", "Receive clean flight and operational data, with reports you can use for research, policy and certification evidence.", 27),
-        svc("v8", "Industry collaboration and partner matching", "Introductions to partners, agencies and researchers for joint trials.", "We connect you with agencies, researchers and industry partners looking for the same kind of trial.", 28),
-        svc("v9", "Training and capability development", "Training for pilots, operators and teams working in the sandbox.", "Build the skills your team needs, from remote pilot training to operating procedures in controlled airspace.", 29),
-        svc("v10", "Demonstration and showcase support", "Support for public demonstrations, events and showcases.", "Show your results to regulators, investors and the public with planning and logistics support for demonstrations.", 30),
-    ],
-    seo: {
-        title: "Services | Perlis Airspace Sandbox",
-        description: "Ten services that support testing in the Perlis Airspace Sandbox: facilitation, planning, infrastructure, integration, safety, monitoring, data, partners, training and showcases.",
-        mediaId: 2,
-    },
+    save: `${BASE}/services`,
+    publish: `${BASE}/services/publish`,
+    schedule: `${BASE}/services/schedule`,
+    unpublish: `${BASE}/services/unpublish`,
+    upload: `${BASE}/media-library/upload`,
 };
 
-const sampleCatalog = {
-    media: [
-        { id: 2, name: "site-aerial.jpg", type: "image", alt: "Aerial view of the Sungai Batu Pahat site", size: "2.1 MB" },
-        { id: 21, name: "icon-regulatory.svg", type: "image", alt: "Regulatory facilitation icon", size: "4 KB" },
-        { id: 22, name: "icon-planning.svg", type: "image", alt: "Test planning icon", size: "4 KB" },
-        { id: 23, name: "icon-infrastructure.svg", type: "image", alt: "Infrastructure icon", size: "5 KB" },
-        { id: 24, name: "icon-integration.svg", type: "image", alt: "System integration icon", size: "4 KB" },
-        { id: 25, name: "icon-safety.svg", type: "image", alt: "Safety icon", size: "4 KB" },
-        { id: 26, name: "icon-monitoring.svg", type: "image", alt: "Monitoring icon", size: "4 KB" },
-        { id: 27, name: "icon-data.svg", type: "image", alt: "Data icon", size: "4 KB" },
-        { id: 28, name: "icon-partners.svg", type: "image", alt: "Partners icon", size: "5 KB" },
-        { id: 29, name: "icon-training.svg", type: "image", alt: "Training icon", size: "4 KB" },
-        { id: 30, name: "icon-showcase.svg", type: "image", alt: "", size: "4 KB" },
-    ],
-};
-
-const sampleMeta = {
-    status: "published",
-    publishedAt: minsAgo(60 * 40),
-    scheduledAt: null,
-    hasUnpublishedChanges: false,
-    updatedBy: "Aiman Hakim",
-    updatedAt: minsAgo(60 * 40),
-};
-
-const sampleHistory = [
-    { id: 5, user: "Aiman Hakim", action: "PUBLISH", label: "Services page", at: minsAgo(60 * 40), changes: [{ field: "Services", from: "9 published", to: "10 published" }] },
-    { id: 4, user: "Aiman Hakim", action: "CREATE", label: "Service: Demonstration and showcase support", at: minsAgo(60 * 41), changes: [{ field: "Status", from: "(new)", to: "Published" }] },
-    { id: 3, user: "Farid Rahman", action: "UPDATE", label: "Service: Safety and risk management support", at: minsAgo(60 * 70), changes: [{ field: "Summary", from: "Safety support.", to: "Risk assessment, safety cases and safety oversight for every activity." }] },
-    { id: 2, user: "Farid Rahman", action: "DELETE", label: "Service: Marketing support", at: minsAgo(60 * 75), changes: [{ field: "Moved to Trash", from: "Marketing support", to: "(deleted)" }] },
-    { id: 1, user: "Super Administrator", action: "CREATE", label: "Services page", at: minsAgo(60 * 24 * 12), changes: [] },
+const STEPS = [
+    { id: "hero", n: "1", title: "Top banner", hint: "Title, photo or video", blurb: "The big picture or video at the very top of the page, with the main title on top of it." },
+    { id: "intro", n: "2", title: "Introduction", hint: "Text above the list", blurb: "The short text shown before the list of services." },
+    { id: "services", n: "3", title: "Our services", hint: "Edit each service", blurb: "Add, reorder and edit every service and the activities inside it." },
+    { id: "apply", n: "4", title: "Apply section", hint: "Steps and button", blurb: "The last dark section that invites people to apply." },
+    { id: "settings", n: "5", title: "Settings", hint: "Google text, history", blurb: "How the page appears on Google and social media, small labels, and the change log." },
 ];
 
-/* ------------------------------ validation ------------------------------ */
-
-function serviceErrors(s, all, prefix) {
-    const out = {};
-    const k = (n) => `${prefix}${n}`;
-    const need = (n, value, label, max) => {
-        const v = (value ?? "").toString().trim();
-        if (!v) out[k(n)] = `Enter ${label}.`;
-        else if (max && v.length > max) out[k(n)] = `Use ${max} characters or fewer.`;
-    };
-    need("title", s.title, "a title", 100);
-    if (!(s.slug || "").trim()) out[k("slug")] = "Enter a page address.";
-    else if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(s.slug)) out[k("slug")] = "Use lowercase letters, numbers and single hyphens only.";
-    else if (all.some((x) => x.id !== s.id && x.slug === s.slug)) out[k("slug")] = "Another service already uses this address.";
-    need("summary", s.summary, "a summary", 200);
-    if ((s.description || "").length > 2000) out[k("description")] = "Use 2000 characters or fewer.";
-    return out;
-}
-
-function validate(f) {
-    const e = {};
-    const need = (key, value, label, max) => {
-        const v = (value ?? "").toString().trim();
-        if (!v) e[key] = `Enter ${label}.`;
-        else if (max && v.length > max) e[key] = `Use ${max} characters or fewer.`;
-    };
-    const maxLen = (key, value, max) => { if ((value || "").length > max) e[key] = `Use ${max} characters or fewer.`; };
-
-    need("page.heading", f.page.heading, "a heading", 80);
-    maxLen("page.intro", f.page.intro, 240);
-    const label = (f.page.ctaLabel || "").trim();
-    const link = (f.page.ctaUrl || "").trim();
-    if (label || link) {
-        if (!label) e["page.ctaLabel"] = "Enter button text, or clear the link to remove the button.";
-        else if (label.length > 30) e["page.ctaLabel"] = "Use 30 characters or fewer.";
-        if (!link) e["page.ctaUrl"] = "Enter a button link, or clear the text to remove the button.";
-        else if (!isLink(link)) e["page.ctaUrl"] = "Use a full address (https://...) or a path starting with /";
-    }
-
-    if (!f.items.length) e["items"] = "Add at least one service.";
-    else if (!f.items.some((s) => s.status === "published")) e["items"] = "Publish at least one service, or hide the whole page.";
-    if (f.items.length > LIMIT) e["items"] = `The page shows up to ${LIMIT} services.`;
-    f.items.forEach((s) => Object.assign(e, serviceErrors(s, f.items, `items.${s.id}.`)));
-
-    need("seo.title", f.seo.title, "a page title", 70);
-    maxLen("seo.description", f.seo.description, 160);
-    return e;
-}
-
-
-/* ====================================================================
-   SHARED PIECES (same as the Opportunities editor)
-==================================================================== */
-
-function formatDate(iso) {
-    if (!iso) return "";
-    const d = new Date(iso);
-    return `${d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}, ${d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`;
-}
-
-const formatDay = (s) => (s ? new Date(`${s}T00:00:00`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "");
-
-function timeAgo(iso) {
-    const minutes = Math.round((Date.now() - new Date(iso).getTime()) / MIN);
-    if (minutes < 1) return "just now";
-    if (minutes < 60) return `${minutes} min ago`;
-    const hours = Math.round(minutes / 60);
-    if (hours < 24) return `${hours} hr ago`;
-    const days = Math.round(hours / 24);
-    return `${days} day${days === 1 ? "" : "s"} ago`;
-}
+const DEVICES = {
+    desktop: { label: "Computer", width: 1900 },
+    tablet: { label: "Tablet", width: 820 },
+    phone: { label: "Phone", width: 390 },
+};
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
+const safe = (v) => String(v ?? "");
+const pad = (n) => String(n).padStart(2, "0");
 
-const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const moveItem = (arr, i, d) => {
+    const j = i + d;
+    if (j < 0 || j >= arr.length) return arr;
+    const copy = [...arr];
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+    return copy;
+};
 
-const isLink = (v) => /^(https?:\/\/|\/|#|mailto:)/i.test((v || "").trim());
+const esc = (s) =>
+    safe(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
-const slugify = (t = "") => t.toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
+/* "Ten ways we *support your testing*" -> html with <em> */
+const accentHtml = (s) =>
+    safe(s)
+        .split("*")
+        .map((t, i) => (i % 2 ? `<em>${esc(t)}</em>` : esc(t)))
+        .join("");
 
-const initialsOf = (name) => (name || "?").split(" ").filter(Boolean).slice(0, 2).map((p) => p[0]).join("").toUpperCase();
-
-const Hl = ({ text = "" }) => text.split("*").map((x, i) => (i % 2 ? <em key={i}>{x}</em> : x));
-
-function thumbOf(item) {
-    if (item?.url) return item.url;
-    const label = (item?.name || "media").replace(/[<>&"]/g, "");
-    let art;
-    if (item?.type === "document") {
-        art = '<rect x="112" y="34" width="96" height="124" rx="8" fill="#fff"/><path d="M130 66h60M130 86h60M130 106h40" stroke="#0b1a28" stroke-width="6" stroke-linecap="round"/><rect x="112" y="34" width="96" height="22" rx="8" fill="#facc15"/>';
-    } else if (item?.type === "video") {
-        art = '<circle cx="160" cy="84" r="26" fill="#fff" fill-opacity=".92"/><path d="M152 70v28l24-14z" fill="#0b1a28"/>';
-    } else {
-        art = '<circle cx="160" cy="84" r="9" fill="#fff"/><path d="M130 54l60 60M190 54l-60 60" stroke="#fff" stroke-width="4" stroke-linecap="round"/>';
-    }
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200" preserveAspectRatio="xMidYMid slice"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b1a28"/><stop offset="1" stop-color="#1d4160"/></linearGradient></defs><rect width="320" height="200" fill="url(#g)"/><path d="M-10 170L120 110 330 70V110L130 150 -10 200Z" fill="#facc15" fill-opacity=".9"/>${art}<text x="14" y="186" fill="#fff" font-family="Arial,sans-serif" font-size="13" font-weight="700">${label}</text></svg>`;
-    return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+function Accent({ text }) {
+    return safe(text)
+        .split("*")
+        .map((t, i) => (i % 2 ? <em key={i}>{t}</em> : t));
 }
 
-const sectionOfKey = (key) => key.split(".")[0];
-
 const Ctx = createContext(null);
+const useEditor = () => useContext(Ctx);
 
-const useEd = () => useContext(Ctx);
+/* ============================================================
+   LIVE PAGE BRIDGE
+   Works directly on the iframe document (same origin).
+   ============================================================ */
 
-function Icon({ name, size = 18 }) {
-    const icons = {
-        eye: (<><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></>),
-        save: (<><path d="M5 3h11l4 4v14H5z" /><path d="M8 3v6h8V3M8 21v-7h8v7" /></>),
-        upload: (<><path d="M12 16V4M7 9l5-5 5 5" /><path d="M4 20h16" /></>),
-        clock: (<><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>),
-        more: (<><circle cx="5" cy="12" r="1.2" /><circle cx="12" cy="12" r="1.2" /><circle cx="19" cy="12" r="1.2" /></>),
-        grip: (<><circle cx="9" cy="6" r="1.2" /><circle cx="15" cy="6" r="1.2" /><circle cx="9" cy="12" r="1.2" /><circle cx="15" cy="12" r="1.2" /><circle cx="9" cy="18" r="1.2" /><circle cx="15" cy="18" r="1.2" /></>),
-        up: <path d="m6 15 6-6 6 6" />,
-        down: <path d="m6 9 6 6 6-6" />,
-        trash: (<><path d="M4 7h16M10 11v6M14 11v6" /><path d="M6 7l1 13h10l1-13M9 7V4h6v3" /></>),
-        plus: <path d="M12 5v14M5 12h14" />,
-        close: <path d="M6 6l12 12M18 6 6 18" />,
-        check: <path d="m5 12 5 5 9-10" />,
-        alert: (<><path d="M12 3 2.5 20h19z" /><path d="M12 10v4M12 17.2v.1" /></>),
-        search: (<><circle cx="11" cy="11" r="6.5" /><path d="m20 20-4-4" /></>),
-        image: (<><rect x="3" y="3" width="18" height="18" rx="2" /><circle cx="8.5" cy="8.5" r="1.5" /><path d="m21 15-5-5L5 21" /></>),
-        doc: (<><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><path d="M8 13h8M8 17h6" /></>),
-        external: <path d="M14 4h6v6M20 4l-9 9M18 14v5H5V6h5" />,
-        unlink: (<><path d="M9 15 15 9" /><path d="M11 6l1.5-1.5a4 4 0 0 1 5.7 5.7L16.7 11.7M13 18l-1.5 1.5a4 4 0 0 1-5.7-5.7L7.3 12.3" /><path d="M3 3l18 18" /></>),
-        edit: (<><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" /></>),
-        star: <polygon points="12 2 15 9 22 9.5 17 14.5 18.5 22 12 18 5.5 22 7 14.5 2 9.5 9 9" />,
-        refresh: (<><path d="M21 12a9 9 0 1 1-3-6.7" /><polyline points="21 3 21 9 15 9" /></>),
-        panel: (<><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M14 4v16" /></>),
+/* target -> [css selector, friendly name, outline inside the box?] */
+const TARGETS = {
+    "hero.all": [".sx-hero", "Top banner", true],
+    "hero.media": [".sx-hero", "Banner background", true],
+    "hero.slogan": [".sx-eyebrow", "Small line above the title"],
+    "hero.title": [".sx-title", "Main title"],
+    "hero.lede": [".sx-hero-lede", "Banner paragraph"],
+    "hero.primary": [".sx-hero-cta .sx-btn:not(.sx-btn--ghost)", "First banner button"],
+    "hero.secondary": [".sx-hero-cta .sx-btn--ghost", "Second banner button"],
+    "hero.strip": [".sx-strip", "Photo strip"],
+    "hero.glance": [".sx-glance", "Numbers (counted automatically)"],
+    "intro.all": ["#sx-list", "Introduction", true],
+    "intro.title": ["#sx-list .sx-h", "Introduction title"],
+    "intro.lede": ["#sx-list .sx-lede", "Introduction paragraph"],
+    "apply.all": ["#apply", "Apply section", true],
+    "apply.title": ["#apply .sx-h", "Apply title"],
+    "apply.lede": ["#apply .sx-lede", "Apply paragraph"],
+    "apply.steps": ["#apply .sx-steps", "Apply steps"],
+    "apply.button": ["#apply .sx-btn", "Apply button"],
+    "apply.image": ["#apply .sx-cta-pic", "Apply picture"],
+};
+
+const SERVICE_PARTS = {
+    all: ["", "Whole service", true],
+    title: [".sx-head .sx-h", "Service title"],
+    summary: [".sx-head .sx-lede", "Service summary"],
+    gallery: [".sx-gal", "Service photos"],
+    acts: [".sx-acts", "Activities list"],
+};
+
+function resolveTarget(doc, t) {
+    if (!doc || !t) return null;
+
+    if (t.startsWith("svc:")) {
+        const [, id, part, n] = t.split(":");
+        const sec = doc.getElementById(id);
+        if (!sec) return null;
+        if (part === "act") {
+            const el = sec.querySelectorAll(".sx-act")[Number(n)];
+            return el ? { el, label: `Activity ${Number(n) + 1}` } : null;
+        }
+        if (part === "img") {
+            const el = sec.querySelectorAll(".sx-gal figure")[Number(n)];
+            return el ? { el, label: `Service photo ${Number(n) + 1}` } : null;
+        }
+        const def = SERVICE_PARTS[part] || SERVICE_PARTS.all;
+        const el = def[0] ? sec.querySelector(def[0]) : sec;
+        return el ? { el, label: def[1], inset: !!def[2] } : null;
+    }
+
+    const def = TARGETS[t];
+    if (!def) return null;
+    const el = doc.querySelector(def[0]);
+    return el ? { el, label: def[1], inset: !!def[2] } : null;
+}
+
+/* which target did the admin click inside the live page? */
+function detectTarget(node) {
+    const c = (s) => node.closest && node.closest(s);
+    const index = (el, sel) => [...el.parentNode.querySelectorAll(sel)].indexOf(el);
+
+    const sec = c("section.sx-svc");
+    if (sec) {
+        const id = sec.id;
+        let a;
+        if ((a = c(".sx-act"))) return `svc:${id}:act:${[...a.parentNode.children].indexOf(a)}`;
+        if ((a = c(".sx-gal figure"))) return `svc:${id}:img:${index(a, "figure")}`;
+        if (c(".sx-gal")) return `svc:${id}:gallery`;
+        if (c(".sx-head .sx-h")) return `svc:${id}:title`;
+        if (c(".sx-head .sx-lede")) return `svc:${id}:summary`;
+        if (c(".sx-acts")) return `svc:${id}:acts`;
+        return `svc:${id}:all`;
+    }
+    if (c("#apply") || c(".sx-fab")) {
+        if (c(".sx-h")) return "apply.title";
+        if (c(".sx-lede")) return "apply.lede";
+        if (c(".sx-steps")) return "apply.steps";
+        if (c(".sx-btn")) return "apply.button";
+        if (c(".sx-cta-pic")) return "apply.image";
+        return "apply.all";
+    }
+    if (c("#sx-list")) {
+        if (c(".sx-h")) return "intro.title";
+        if (c(".sx-lede")) return "intro.lede";
+        return "intro.all";
+    }
+    if (c(".sx-hero")) {
+        if (c(".sx-title")) return "hero.title";
+        if (c(".sx-hero-lede")) return "hero.lede";
+        if (c(".sx-eyebrow")) return "hero.slogan";
+        if (c(".sx-btn--ghost")) return "hero.secondary";
+        if (c(".sx-hero-cta .sx-btn")) return "hero.primary";
+        if (c(".sx-strip")) return "hero.strip";
+        if (c(".sx-glance")) return "hero.glance";
+        return "hero.media";
+    }
+    return null;
+}
+
+/* CSS added to the live page (only inside the preview iframe) */
+const PREVIEW_CSS = `
+html{scroll-behavior:smooth}
+.sx *{cursor:pointer!important}
+.sx :is(.sx-title,.sx-hero-lede,.sx-eyebrow,.sx-h,.sx-lede,.sx-act,.sx-gal figure,.sx-strip,.sx-steps,.sx-hero-cta .sx-btn,.sx-cta .sx-btn):hover{outline:2px dashed rgba(250,204,21,.95);outline-offset:6px}
+.psb-hl{outline:3px solid #facc15!important;outline-offset:8px!important;border-radius:12px;background-color:rgba(250,204,21,.08);box-shadow:0 0 0 4px rgba(250,204,21,.35),0 10px 30px rgba(0,0,0,.25);position:relative;z-index:6;transition:outline-offset .25s}
+.psb-hl--in{outline-offset:-8px!important}
+#psb-badge{position:fixed;left:50%;bottom:18px;z-index:99999;transform:translate(-50%,20px);padding:6px 14px;border-radius:999px;background:#facc15;color:#0a0a0a;font:700 12px/1.3 system-ui,sans-serif;opacity:0;pointer-events:none;transition:.25s;box-shadow:0 8px 30px rgba(0,0,0,.35);white-space:nowrap}
+#psb-badge.on{opacity:1;transform:translate(-50%,0)}
+`;
+
+/* Push the unsaved draft into the live page without reloading it */
+function applyDraft(doc, c) {
+    const $ = (s, r = doc) => r.querySelector(s);
+    const $$ = (s, r = doc) => [...r.querySelectorAll(s)];
+
+    const text = (el, v) => {
+        if (el && el.textContent !== v) el.textContent = v;
     };
+    const html = (el, v) => {
+        if (el && el.innerHTML !== v) el.innerHTML = v;
+    };
+    /* replace only the loose text of an element, keep icons/spans */
+    const lead = (el, v, atStart = false) => {
+        if (!el) return;
+        [...el.childNodes].forEach((n) => n.nodeType === 3 && n.remove());
+        const t = doc.createTextNode(v);
+        atStart ? el.insertBefore(t, el.firstChild) : el.appendChild(t);
+    };
+    const pic = (fig, o, seed) => {
+        const img = fig && $("img", fig);
+        if (!img) return;
+        const src =
+            (o && o.src) || (placeholders.mode === "photo" ? placeholderImage(seed, 1600, 1000) : "");
+        if (src && img.getAttribute("src") !== src) img.setAttribute("src", src);
+        const alt = (o && o.alt) || "";
+        if (img.getAttribute("alt") !== alt) img.setAttribute("alt", alt);
+    };
+    /* make a list have exactly n items by cloning the first one */
+    const sync = (parent, n) => {
+        if (!parent) return [];
+        let items = [...parent.children];
+        if (!items.length) return [];
+        if (n === 0) {
+            items.slice(1).forEach((i) => i.remove());
+            items[0].style.display = "none";
+            return [];
+        }
+        items[0].style.display = "";
+        while (items.length > n) items.pop().remove();
+        while (items.length < n) {
+            const copy = items[items.length - 1].cloneNode(true);
+            copy.classList.remove("psb-hl", "psb-hl--in");
+            copy.classList.add("in");
+            items[items.length - 1].after(copy);
+            items.push(copy);
+        }
+        return items;
+    };
+
+    const h = c.hero;
+
+    /* ----- hero ----- */
+    lead($(".sx-eyebrow"), h.slogan);
+    html($(".sx-title"), accentHtml(h.title));
+    text($(".sx-hero-lede"), h.lede);
+    lead($(".sx-hero-cta .sx-btn:not(.sx-btn--ghost)"), h.primaryCta, true);
+    const ghost = $(".sx-hero-cta .sx-btn--ghost");
+    lead(ghost, h.secondaryCta, true);
+    if (ghost) ghost.setAttribute("href", c.apply.href);
+
+    const media = $(".sx-hero-media");
+    if (media) {
+        pic($("figure", media), h.background, "services-banner");
+        let v = $(".sx-hero-video, .psb-hero-video", media);
+        const wantVideo = h.mediaType === "video" && h.video.src;
+        if (wantVideo) {
+            if (!v) {
+                v = doc.createElement("video");
+                v.className = "psb-hero-video";
+                v.muted = true;
+                v.loop = true;
+                v.autoplay = true;
+                v.playsInline = true;
+                v.setAttribute("muted", "");
+                Object.assign(v.style, {
+                    position: "absolute",
+                    inset: "0",
+                    width: "100%",
+                    height: "100%",
+                    objectFit: "cover",
+                    zIndex: "1",
+                });
+                media.appendChild(v);
+            }
+            v.style.display = "";
+            if (v.getAttribute("src") !== h.video.src) {
+                v.setAttribute("src", h.video.src);
+                const p = v.play && v.play();
+                if (p && p.catch) p.catch(() => {});
+            }
+            v.poster = h.video.poster || h.background.src || "";
+        } else if (v) {
+            v.classList.contains("psb-hero-video") ? v.remove() : (v.style.display = "none");
+        }
+    }
+
+    sync($(".sx-strip"), c.strip.length).forEach((f, i) =>
+        pic(f, c.strip[i], `services-strip-${i}`)
+    );
+
+    const gl = $$(".sx-gl strong");
+    if (gl[0]) text(gl[0], pad(c.services.length));
+    if (gl[1])
+        text(gl[1], String(c.services.reduce((n, s) => n + s.activities.length, 0)));
+
+    /* ----- small lists in the sticky menu and ticker ----- */
+    $$(".sx-ticker-track ul").forEach((ul) =>
+        sync(ul, c.services.length).forEach((li, i) => text(li, c.services[i]?.title || ""))
+    );
+    $$(".sx-subnav ul").forEach((ul) =>
+        sync(ul, c.services.length).forEach((li, i) =>
+            text($("button", li), c.services[i]?.title || "")
+        )
+    );
+
+    /* ----- introduction ----- */
+    const intro = $("#sx-list");
+    if (intro) {
+        const k = $(".sx-kicker", intro);
+        if (k) {
+            text($("span", k), pad(c.services.length));
+            lead(k, c.labels.includes);
+        }
+        html($(".sx-h", intro), accentHtml(c.overview.title));
+        text($(".sx-lede", intro), c.overview.lede);
+    }
+
+    /* ----- services ----- */
+    const secs = $$("section.sx-svc");
+    const wanted = new Set(c.services.map((s) => s.id));
+    secs.forEach((s) => (s.style.display = wanted.has(s.id) ? "" : "none"));
+
+    c.services.forEach((s, i) => {
+        const sec = doc.getElementById(s.id);
+        if (!sec) return;
+        const k = $(".sx-kicker", sec);
+        if (k) {
+            text($("span", k), pad(i + 1));
+            lead(k, `${c.labels.serviceOf} ${i + 1} of ${c.services.length}`);
+        }
+        html($(".sx-head .sx-h", sec), esc(s.title));
+        text($(".sx-head .sx-lede", sec), s.summary);
+        $$(".sx-gal figure", sec).forEach((f, j) => pic(f, s.images[j], `${s.id}-${j}`));
+        text($(".sx-big", sec), pad(i + 1));
+
+        const sub = $(".sx-sub", sec);
+        if (sub) {
+            const first = [...sub.childNodes].find((n) => n.nodeType === 3);
+            if (first) first.nodeValue = `${c.labels.includes} `;
+            text($("small", sub), `${s.activities.length} ${c.labels.activities}`);
+        }
+
+        sync($(".sx-acts", sec), s.activities.length).forEach((li, j) => {
+            const a = s.activities[j];
+            text($(".sx-act-n", li), pad(j + 1));
+            text($("strong", li), a.name);
+            text($(".sx-act-d", li), a.detail);
+        });
+
+        const next = $(".sx-next", sec);
+        if (next && c.services[i + 1]) lead(next, `Next: ${c.services[i + 1].title}`, true);
+    });
+
+    /* ----- apply ----- */
+    const ap = $("#apply");
+    if (ap) {
+        html($(".sx-h", ap), accentHtml(c.apply.title));
+        text($(".sx-lede", ap), c.apply.lede);
+        sync($(".sx-steps", ap), c.apply.steps.length).forEach((li, i) => {
+            text($("b", li), String(i + 1));
+            text($("span", li), c.apply.steps[i]);
+        });
+        const btn = $(".sx-btn", ap);
+        lead(btn, c.apply.buttonLabel, true);
+        if (btn) btn.setAttribute("href", c.apply.href);
+        pic($(".sx-cta-pic", ap), c.apply.image, "services-apply");
+    }
+    const fab = $(".sx-fab .sx-btn");
+    if (fab) {
+        lead(fab, c.apply.buttonLabel, true);
+        fab.setAttribute("href", c.apply.href);
+    }
+
+    /* does the live page need a refresh to show structure changes? */
+    const domIds = secs.map((s) => s.id).filter((id) => wanted.has(id));
+    const wantIds = c.services.map((s) => s.id).filter((id) => domIds.includes(id));
     return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            {icons[name]}
-        </svg>
+        c.services.some((s) => !doc.getElementById(s.id)) || domIds.join() !== wantIds.join()
     );
 }
 
-function Toggle({ checked, onChange, label }) {
+/* ============================================================
+   SMALL UI PARTS
+   ============================================================ */
+
+function Button({ children, variant = "outline", className = "", ...props }) {
     return (
-        <button type="button" role="switch" aria-checked={checked} aria-label={label} className={`ps-toggle ${checked ? "is-on" : ""}`} onClick={() => onChange(!checked)}>
-            <span />
+        <button type="button" className={`ps-btn ps-btn--${variant} ${className}`} {...props}>
+            {children}
         </button>
     );
 }
 
-function Field({ label, hint, value, onChange, errorKey, max, rows, placeholder, className = "", type = "text", prefix, suffix }) {
-    const { errors } = useEd();
-    const error = errors[errorKey];
-    const id = `ps-${errorKey}`;
-    const length = (value || "").length;
-
-    return (
-        <div className={`ps-field ${error ? "has-error" : ""} ${className}`}>
-            <div className="ps-field-top">
-                <label htmlFor={id}>{label}</label>
-                {max && <span className={`ps-count ${length > max ? "is-over" : ""}`}>{length}/{max}</span>}
-            </div>
-            {rows ? (
-                <textarea id={id} className="ps-input ps-textarea" rows={rows} value={value || ""} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
-            ) : prefix || suffix ? (
-                <div className="ps-input-wrap">
-                    {prefix && <span className="ps-affix">{prefix}</span>}
-                    <input id={id} type={type} className="ps-input" value={value || ""} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
-                    {suffix}
-                </div>
-            ) : (
-                <input id={id} type={type} className="ps-input" value={value || ""} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
-            )}
-            {hint && !error && <p className="ps-hint">{hint}</p>}
-            {error && <p className="ps-error" role="alert"><Icon name="alert" size={13} /> {error}</p>}
-        </div>
-    );
-}
-
-function SelectField({ label, value, onChange, options, errorKey, hint, placeholder = "None" }) {
-    const { errors } = useEd();
-    const error = errors[errorKey];
-    const id = `ps-${errorKey}`;
-    return (
-        <div className={`ps-field ${error ? "has-error" : ""}`}>
-            <div className="ps-field-top"><label htmlFor={id}>{label}</label></div>
-            <select id={id} className="ps-input ps-select" value={value ?? ""} onChange={(e) => onChange(e.target.value || null)}>
-                <option value="">{placeholder}</option>
-                {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </select>
-            {hint && !error && <p className="ps-hint">{hint}</p>}
-            {error && <p className="ps-error" role="alert"><Icon name="alert" size={13} /> {error}</p>}
-        </div>
-    );
-}
-
-function ErrorLine({ errorKey }) {
-    const { errors } = useEd();
-    return errors[errorKey] ? <p className="ps-error" role="alert"><Icon name="alert" size={13} /> {errors[errorKey]}</p> : null;
-}
-
-function BlockHead({ title, text, aside }) {
-    return (
-        <div className="ps-block-head">
-            <div>
-                <h3>{title}</h3>
-                {text && <p>{text}</p>}
-            </div>
-            {aside}
-        </div>
-    );
-}
-
-function useDrag(onReorder) {
-    const from = useRef(null);
-    const [over, setOver] = useState(null);
-
-    return {
-        over,
-        handleProps: (i) => ({
-            draggable: true,
-            onDragStart: (e) => {
-                from.current = i;
-                e.dataTransfer.effectAllowed = "move";
-                try { e.dataTransfer.setData("text/plain", String(i)); } catch { /* ignore */ }
-                const row = e.currentTarget.closest("li");
-                if (row) e.dataTransfer.setDragImage(row, 24, 24);
-            },
-            onDragEnd: () => { from.current = null; setOver(null); },
-        }),
-        rowProps: (i) => ({
-            onDragOver: (e) => { if (from.current === null) return; e.preventDefault(); setOver(i); },
-            onDrop: (e) => {
-                e.preventDefault();
-                if (from.current !== null && from.current !== i) onReorder(from.current, i);
-                from.current = null;
-                setOver(null);
-            },
-        }),
+function Icon({ name, size = 16 }) {
+    const paths = {
+        plus: <path d="M12 5v14M5 12h14" />,
+        trash: (
+            <>
+                <path d="M4 7h16" />
+                <path d="M10 11v6M14 11v6" />
+                <path d="M6 7l1 13h10l1-13M9 7V4h6v3" />
+            </>
+        ),
+        up: <path d="m6 15 6-6 6 6" />,
+        down: <path d="m6 9 6 6 6-6" />,
+        copy: (
+            <>
+                <rect x="8" y="8" width="12" height="12" rx="2" />
+                <path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h1" />
+            </>
+        ),
+        upload: (
+            <>
+                <path d="M12 16V4M7 9l5-5 5 5" />
+                <path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3" />
+            </>
+        ),
+        refresh: (
+            <>
+                <path d="M20 11a8 8 0 1 0-2.3 5.7" />
+                <path d="M20 4v7h-7" />
+            </>
+        ),
+        external: (
+            <>
+                <path d="M14 4h6v6M20 4l-9 9" />
+                <path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />
+            </>
+        ),
+        save: (
+            <>
+                <path d="M5 3h11l4 4v14H5z" />
+                <path d="M8 3v6h8V3M8 21v-7h8v7" />
+            </>
+        ),
+        check: <path d="m5 12 5 5 9-10" />,
+        close: <path d="M6 6l12 12M18 6 6 18" />,
+        target: (
+            <>
+                <circle cx="12" cy="12" r="8" />
+                <circle cx="12" cy="12" r="3" />
+            </>
+        ),
+        info: (
+            <>
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 11v5M12 8v.1" />
+            </>
+        ),
+        alert: (
+            <>
+                <path d="M12 3 2.5 20h19z" />
+                <path d="M12 10v4M12 17.2v.1" />
+            </>
+        ),
+        eye: (
+            <>
+                <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" />
+                <circle cx="12" cy="12" r="3" />
+            </>
+        ),
     };
+    return (
+        <svg
+            width={size}
+            height={size}
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+        >
+            {paths[name] || paths.plus}
+        </svg>
+    );
 }
 
-const moveIn = (list, from, to) => {
-    if (to < 0 || to >= list.length) return list;
-    const next = [...list];
-    const [item] = next.splice(from, 1);
-    next.splice(to, 0, item);
-    return next;
-};
+/* Wrapper for every input: clicking/focusing it highlights the matching spot in the live page */
+function Field({ label, help, target, children, className = "" }) {
+    const { focus, blur } = useEditor();
+    return (
+        <div
+            className={`ps-field ${className}`}
+            data-target={target}
+            onFocusCapture={() => target && focus(target)}
+            onBlurCapture={() => target && blur()}
+            onClick={() => target && focus(target)}
+        >
+            <span className="ps-field__label">{label}</span>
+            {help && <span className="ps-field__help">{help}</span>}
+            {children}
+        </div>
+    );
+}
 
-function MediaField({ label, hint, mediaId, onChange, accept = "image", errorKey }) {
-    const { media, pickMedia } = useEd();
-    const asset = media.find((m) => m.id === mediaId);
-    const needsAlt = asset && asset.type === "image" && !asset.alt;
-    const kind = asset?.type === "document" ? "Document" : asset?.type === "video" ? "Video" : "Image";
+function TextInput({ label, help, target, value, onChange, ...rest }) {
+    return (
+        <Field label={label} help={help} target={target}>
+            <input aria-label={label} value={safe(value)} onChange={(e) => onChange(e.target.value)} {...rest} />
+        </Field>
+    );
+}
+
+function TextArea({ label, help, target, value, onChange, rows = 3, max, ...rest }) {
+    return (
+        <Field label={label} help={help} target={target}>
+            <textarea
+                aria-label={label}
+                rows={rows}
+                value={safe(value)}
+                onChange={(e) => onChange(e.target.value)}
+                {...rest}
+            />
+            {max && (
+                <span className={`ps-counter ${safe(value).length > max ? "is-over" : ""}`}>
+                    {safe(value).length} / {max} letters
+                </span>
+            )}
+        </Field>
+    );
+}
+
+/* Text box with a "Make selected words yellow" button */
+function HighlightArea({ label, help, target, value, onChange, rows = 2 }) {
+    const { notify } = useEditor();
+    const ref = useRef(null);
+
+    const toggle = () => {
+        const el = ref.current;
+        if (!el) return;
+        const s = el.selectionStart;
+        const e = el.selectionEnd;
+        if (s === e) {
+            notify("First select (drag over) the words you want in yellow, then press the button.", "warn");
+            return;
+        }
+        const v = safe(value);
+        const sel = v.slice(s, e);
+        const wrapped = sel.length > 1 && sel.startsWith("*") && sel.endsWith("*");
+        onChange(
+            wrapped
+                ? v.slice(0, s) + sel.slice(1, -1) + v.slice(e)
+                : `${v.slice(0, s)}*${sel}*${v.slice(e)}`
+        );
+    };
 
     return (
-        <div className="ps-field">
-            <div className="ps-field-top"><span className="ps-label">{label}</span></div>
-            <div className="ps-media">
-                <span className="ps-media-thumb">
-                    {asset ? <img src={thumbOf(asset)} alt="" /> : <Icon name={accept === "document" ? "doc" : "image"} size={22} />}
+        <Field label={label} help={help} target={target}>
+            <textarea
+                ref={ref}
+                aria-label={label}
+                rows={rows}
+                value={safe(value)}
+                onChange={(e) => onChange(e.target.value)}
+            />
+            <div className="ps-hl-tools">
+                <Button variant="dark" className="ps-btn--sm" onMouseDown={(e) => e.preventDefault()} onClick={toggle}>
+                    Make selected words yellow
+                </Button>
+                <span className="ps-hl-demo">
+                    Looks like: <b><Accent text={value} /></b>
                 </span>
-                <div className="ps-media-text">
-                    {asset ? (
-                        <>
-                            <strong>{asset.name}</strong>
-                            <small>{kind} · {asset.size}</small>
-                            {needsAlt && <small className="ps-media-warn"><Icon name="alert" size={12} /> No alt text. Add it in the Media Library.</small>}
-                        </>
+            </div>
+        </Field>
+    );
+}
+
+/* Upload / choose / paste-link for a picture or a video */
+function MediaField({ label, help, target, value, onChange, kind = "image" }) {
+    const { media, uploadMedia } = useEditor();
+    const [busy, setBusy] = useState(false);
+    const [lib, setLib] = useState(false);
+    const items = media.filter((m) => (kind === "video" ? m.type === "video" : m.type !== "video"));
+
+    const pick = async (file) => {
+        setBusy(true);
+        const url = await uploadMedia(file, kind);
+        setBusy(false);
+        if (url) onChange(url);
+    };
+
+    return (
+        <Field label={label} help={help} target={target}>
+            <div className="ps-media">
+                <div className="ps-media__thumb">
+                    {value ? (
+                        kind === "video" ? (
+                            <video src={value} muted preload="metadata" />
+                        ) : (
+                            <img src={value} alt="" />
+                        )
                     ) : (
-                        <>
-                            <strong>No file chosen</strong>
-                            <small>Pick a file from the Media Library</small>
-                        </>
+                        <span>{kind === "video" ? "No video yet" : "No picture yet"}</span>
                     )}
                 </div>
-                <div className="ps-media-actions">
-                    <button type="button" className="ps-btn-small" onClick={() => pickMedia({ accept, selected: mediaId, onPick: onChange })}>{asset ? "Change" : "Choose"}</button>
-                    {asset && <button type="button" className="ps-btn-small is-quiet" onClick={() => onChange(null)}>Remove</button>}
+                <div className="ps-media__side">
+                    <div className="ps-media__buttons">
+                        <label className="ps-btn ps-btn--yellow ps-btn--sm">
+                            <Icon name="upload" size={14} />
+                            {busy ? "Uploading…" : value ? "Change" : "Upload"}
+                            <input
+                                hidden
+                                type="file"
+                                accept={kind === "video" ? "video/*" : "image/*"}
+                                onChange={(e) => {
+                                    const f = e.target.files?.[0];
+                                    if (f) pick(f);
+                                    e.target.value = "";
+                                }}
+                            />
+                        </label>
+                        {items.length > 0 && (
+                            <Button className="ps-btn--sm" onClick={() => setLib(!lib)}>
+                                {lib ? "Close library" : "Choose from library"}
+                            </Button>
+                        )}
+                        {value && (
+                            <Button variant="ghost" className="ps-btn--sm" onClick={() => onChange("")}>
+                                Remove
+                            </Button>
+                        )}
+                    </div>
+                    <details className="ps-media__link">
+                        <summary>Use a web address instead</summary>
+                        <input
+                            aria-label={`${label} web address`}
+                            value={safe(value)}
+                            onChange={(e) => onChange(e.target.value)}
+                            placeholder="https://… or /storage/example.jpg"
+                        />
+                    </details>
                 </div>
             </div>
-            {hint && <p className="ps-hint">{hint}</p>}
-            {errorKey && <ErrorLine errorKey={errorKey} />}
-        </div>
-    );
-}
-
-function MediaPicker({ state, media, onClose, onUpload }) {
-    const [query, setQuery] = useState("");
-    const [type, setType] = useState(state.accept === "document" ? "document" : state.accept === "image" ? "image" : "all");
-    const fileRef = useRef(null);
-
-    useEffect(() => {
-        const onKey = (e) => e.key === "Escape" && onClose();
-        window.addEventListener("keydown", onKey);
-        return () => window.removeEventListener("keydown", onKey);
-    }, [onClose]);
-
-    const list = media.filter((m) => {
-        if (type !== "all" && m.type !== type) return false;
-        const q = query.trim().toLowerCase();
-        return !q || m.name.toLowerCase().includes(q) || (m.alt || "").toLowerCase().includes(q);
-    });
-
-    return (
-        <div className="ps-overlay is-top" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-            <div className="ps-dialog ps-picker" role="dialog" aria-modal="true" aria-labelledby="ps-picker-title">
-                <header className="ps-dialog-head">
-                    <div>
-                        <h2 id="ps-picker-title">Media Library</h2>
-                        <p>Choose a file. Files are managed in the Media Library.</p>
-                    </div>
-                    <button type="button" className="ps-iconbtn" aria-label="Close" onClick={onClose}><Icon name="close" size={18} /></button>
-                </header>
-
-                <div className="ps-picker-tools">
-                    <label className="ps-search">
-                        <Icon name="search" size={16} />
-                        <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by file name or alt text" aria-label="Search media" />
-                    </label>
-                    <select className="ps-input ps-select" value={type} onChange={(e) => setType(e.target.value)} aria-label="File type">
-                        <option value="all">All files</option>
-                        <option value="image">Images</option>
-                        <option value="document">Documents</option>
-                        <option value="video">Video</option>
-                    </select>
-                    <button type="button" className="ps-btn-small" onClick={() => fileRef.current?.click()}><Icon name="upload" size={14} /> Upload</button>
-                    <input ref={fileRef} type="file" hidden accept="image/*,video/*,.pdf,.doc,.docx" onChange={(e) => { const f = e.target.files?.[0]; if (f) onUpload(f); e.target.value = ""; }} />
-                </div>
-
-                <div className="ps-media-grid">
-                    {list.length === 0 && <p className="ps-empty">No files match. Try another search or upload a new file.</p>}
-                    {list.map((m) => (
-                        <button key={m.id} type="button" className={`ps-media-card ${state.selected === m.id ? "is-selected" : ""}`} onClick={() => { state.onPick(m.id); onClose(); }}>
-                            <img src={thumbOf(m)} alt="" />
-                            <span className="ps-media-card-text">
-                                <strong>{m.name}</strong>
-                                <small>{m.type === "document" ? "Document" : m.type === "video" ? "Video" : "Image"} · {m.size}</small>
-                            </span>
-                            {state.selected === m.id && <span className="ps-media-check"><Icon name="check" size={14} /></span>}
+            {lib && (
+                <div className="ps-lib">
+                    {items.map((m) => (
+                        <button
+                            type="button"
+                            key={m.id || m.url}
+                            className={`ps-lib__item ${value === m.url ? "is-on" : ""}`}
+                            onClick={() => onChange(m.url)}
+                        >
+                            {m.type === "video" ? <video src={m.url} muted preload="metadata" /> : <img src={m.url} alt="" />}
+                            <span>{m.name}</span>
                         </button>
                     ))}
                 </div>
+            )}
+        </Field>
+    );
+}
+
+/* A foldable group of fields (same look as the blocks in the Contact editor) */
+function Card({ title, hint, target, open = false, children }) {
+    const { focus } = useEditor();
+    return (
+        <details className="ps-block" data-target={target} open={open ? true : undefined}>
+            <summary onClick={() => target && focus(target)}>
+                <span className="ps-block__title">
+                    <strong>{title}</strong>
+                    {hint && <small>{hint}</small>}
+                </span>
+                <span className="ps-chevron"><Icon name="down" /></span>
+            </summary>
+            <div className="ps-block__body">{children}</div>
+        </details>
+    );
+}
+
+/* One row in a re-orderable list (activities, steps, photos) */
+function Row({ n, target, onUp, onDown, onDelete, canDelete = true, children }) {
+    const { focus } = useEditor();
+    return (
+        <div className="ps-row" data-target={target} onClick={() => target && focus(target)}>
+            <span className="ps-row__n">{pad(n)}</span>
+            <div className="ps-row__body">{children}</div>
+            <div className="ps-row__tools">
+                <Button className="ps-btn--icon" onClick={onUp} title="Move up" aria-label="Move up"><Icon name="up" size={15} /></Button>
+                <Button className="ps-btn--icon" onClick={onDown} title="Move down" aria-label="Move down"><Icon name="down" size={15} /></Button>
+                <Button variant="danger" className="ps-btn--icon" onClick={onDelete} disabled={!canDelete} title="Delete" aria-label="Delete"><Icon name="trash" size={15} /></Button>
             </div>
         </div>
     );
 }
 
-function SeoPanel({ meta }) {
-    const { form, edit } = useEd();
-    const s = form.seo;
-    const set = (patch) => edit((d) => Object.assign(d.seo, patch));
+/* ============================================================
+   STEP 1 — HERO
+   ============================================================ */
+
+function HeroEditor({ content }) {
+    const { update } = useEditor();
+    const { hero, strip, services, apply } = content;
+    const set = (k, v) => update((c) => { c.hero[k] = v; });
+    const total = services.reduce((n, s) => n + s.activities.length, 0);
 
     return (
-        <section className="ps-card">
-            <header className="ps-card-head">
-                <div>
-                    <span className="ps-card-no">Page settings</span>
-                    <h2>Search and sharing</h2>
-                    <p>How the Services page looks in Google results and when someone shares the link.</p>
-                </div>
-            </header>
-
-            <div className="ps-block">
-                <Field label="Page title" errorKey="seo.title" value={s.title} max={70} onChange={(v) => set({ title: v })} hint="Shown in the browser tab and search results." />
-                <Field label="Search description" errorKey="seo.description" value={s.description} max={160} rows={3} onChange={(v) => set({ description: v })} />
-                <MediaField label="Share image" accept="image" mediaId={s.mediaId} onChange={(id) => set({ mediaId: id })} hint="Shown when the link is shared on social media or chat." />
-            </div>
-
-            <div className="ps-block">
-                <BlockHead title="Search result preview" />
-                <div className="ps-serp">
-                    <span>perlis-sandbox.my › services</span>
-                    <strong>{s.title || "Page title"}</strong>
-                    <p>{s.description || "Search description"}</p>
-                </div>
-            </div>
-
-            <div className="ps-block">
-                <BlockHead title="Publishing" />
-                <dl className="ps-facts">
-                    <div><dt>Status</dt><dd>{meta.status === "published" ? "Published" : meta.status === "scheduled" ? "Scheduled" : "Draft"}</dd></div>
-                    <div><dt>Published</dt><dd>{meta.publishedAt ? formatDate(meta.publishedAt) : "Not yet"}</dd></div>
-                    <div><dt>Scheduled for</dt><dd>{meta.scheduledAt ? formatDate(meta.scheduledAt) : "None"}</dd></div>
-                    <div><dt>Last edited</dt><dd>{meta.updatedAt ? `${formatDate(meta.updatedAt)} by ${meta.updatedBy}` : "Never"}</dd></div>
-                </dl>
-            </div>
-        </section>
-    );
-}
-
-const ACTION_PILL = { CREATE: "warn", UPDATE: "info", PUBLISH: "ok", UNPUBLISH: "off", DELETE: "danger", RESTORE: "ok" };
-
-const ACTION_LABEL = { CREATE: "Created", UPDATE: "Updated", PUBLISH: "Published", UNPUBLISH: "Unpublished", DELETE: "Deleted", RESTORE: "Restored" };
-
-function HistoryPanel({ history }) {
-    const [open, setOpen] = useState(null);
-
-    return (
-        <section className="ps-card">
-            <header className="ps-card-head">
-                <div>
-                    <span className="ps-card-no">History</span>
-                    <h2>Who changed the Services page</h2>
-                    <p>Every add, update, publish and delete is recorded. Entries cannot be edited.</p>
-                </div>
-            </header>
-
-            {history.length === 0 ? (
-                <p className="ps-empty">No history yet.</p>
-            ) : (
-                <ul className="ps-history">
-                    {history.map((h) => {
-                        const isOpen = open === h.id;
-                        return (
-                            <li key={h.id}>
-                                <button type="button" className="ps-hist-row" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : h.id)} disabled={!h.changes?.length}>
-                                    <span className="ps-avatar">{initialsOf(h.user)}</span>
-                                    <span className="ps-hist-text">
-                                        <strong>{h.user}</strong>
-                                        <small>{ACTION_LABEL[h.action] || h.action} <b>{h.label}</b></small>
-                                    </span>
-                                    <span className={`ps-pill is-${ACTION_PILL[h.action] || "info"}`}>{ACTION_LABEL[h.action] || h.action}</span>
-                                    <span className="ps-hist-time" title={formatDate(h.at)}>{timeAgo(h.at)}</span>
-                                </button>
-                                {isOpen && h.changes?.length > 0 && (
-                                    <div className="ps-diff">
-                                        {h.changes.map((c, i) => (
-                                            <div key={i}><span>{c.field}</span><del>{c.from}</del><ins>{c.to}</ins></div>
-                                        ))}
-                                    </div>
-                                )}
-                            </li>
-                        );
-                    })}
-                </ul>
-            )}
-        </section>
-    );
-}
-
-/* ====================================================================
-   EDITOR: page text + service list
-==================================================================== */
-
-function ServicesEditor() {
-    const { form, edit, errors, media, openService, askDelete } = useEd();
-    const items = form.items;
-    const [query, setQuery] = useState("");
-    const [filter, setFilter] = useState("all");
-    const [sort, setSort] = useState("manual");
-    const canReorder = sort === "manual" && filter === "all" && !query.trim();
-    const full = items.length >= LIMIT;
-
-    const rows = useMemo(() => {
-        const q = query.trim().toLowerCase();
-        let list = items.filter((s) => (filter === "all" || s.status === filter) && (!q || s.title.toLowerCase().includes(q) || (s.summary || "").toLowerCase().includes(q)));
-        if (sort === "title") list = [...list].sort((a, b) => a.title.localeCompare(b.title));
-        return list;
-    }, [items, query, filter, sort]);
-
-    const drag = useDrag((from, to) => edit((d) => { d.items = moveIn(d.items, from, to); }));
-    const counts = STATUS.map((s) => ({ ...s, n: items.filter((x) => x.status === s.value).length }));
-    const hasError = (id) => Object.keys(errors).some((k) => k.startsWith(`items.${id}.`));
-    const pos = (s) => items.findIndex((x) => x.id === s.id);
-    const iconOf = (s) => media.find((m) => m.id === s.mediaId);
-    const setPage = (patch) => edit((d) => Object.assign(d.page, patch));
-
-    return (
-        <section className="ps-card">
-            <header className="ps-card-head">
-                <div>
-                    <span className="ps-card-no">Services</span>
-                    <h2>Service offerings</h2>
-                    <p>Ten offerings that explain how the programme supports participants. Changes go live when you publish.</p>
-                </div>
-                <label className="ps-visible">
-                    <span>{form.page.visible ? "Shown on site" : "Hidden from site"}</span>
-                    <Toggle checked={form.page.visible} label="Show the Services page" onChange={(v) => setPage({ visible: v })} />
-                </label>
-            </header>
-
-            <div className="ps-block">
-                <BlockHead title="Heading and introduction" text="The text above the list on the public page." />
-                <Field label="Heading" errorKey="page.heading" value={form.page.heading} max={80} onChange={(v) => setPage({ heading: v })} hint="Put *asterisks* around the words that should be highlighted in yellow." />
-                <Field label="Short introduction" errorKey="page.intro" value={form.page.intro} max={240} rows={2} onChange={(v) => setPage({ intro: v })} />
-                <div className="ps-grid-2">
-                    <Field label="Button text" errorKey="page.ctaLabel" value={form.page.ctaLabel} max={30} onChange={(v) => setPage({ ctaLabel: v })} hint="Leave both button boxes empty to remove the button." />
-                    <Field label="Button link" errorKey="page.ctaUrl" value={form.page.ctaUrl} placeholder="/apply-to-participate" onChange={(v) => setPage({ ctaUrl: v })} />
-                </div>
-            </div>
-
-            <div className="ps-block">
-                <BlockHead
-                    title="Services"
-                    text="Drag to set the order visitors see. Draft services stay hidden."
-                    aside={
-                        <div className="ps-head-aside">
-                            <span className={`ps-limit ${full ? "is-full" : ""}`}>{items.length} of {LIMIT}</span>
-                            <button type="button" className="ps-btn-yellow is-small" disabled={full} title={full ? `The page shows up to ${LIMIT} services` : "Add a service"} onClick={() => openService(null)}><Icon name="plus" size={15} /> Add service</button>
-                        </div>
-                    }
-                />
-
-                <div className="ps-chips" role="group" aria-label="Filter by status">
-                    <button type="button" className={filter === "all" ? "is-on" : ""} onClick={() => setFilter("all")}>All <b>{items.length}</b></button>
-                    {counts.map((c) => <button key={c.value} type="button" className={filter === c.value ? "is-on" : ""} onClick={() => setFilter(c.value)}>{c.label} <b>{c.n}</b></button>)}
+        <>
+            <Card open title="Banner background" hint="The big picture or video behind the main title." target="hero.all">
+                <div className="ps-choice" role="radiogroup" aria-label="Background type">
+                    {[
+                        ["image", "Photo", "One still picture"],
+                        ["video", "Video", "A short looping video"],
+                    ].map(([id, name, desc]) => (
+                        <button
+                            key={id}
+                            type="button"
+                            role="radio"
+                            aria-checked={hero.mediaType === id}
+                            className={`ps-choice__opt ${hero.mediaType === id ? "is-on" : ""}`}
+                            onClick={() => set("mediaType", id)}
+                        >
+                            <strong>{name}</strong>
+                            <span>{desc}</span>
+                        </button>
+                    ))}
                 </div>
 
-                <div className="ps-toolbar">
-                    <label className="ps-search">
-                        <Icon name="search" size={16} />
-                        <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search services" aria-label="Search services" />
-                    </label>
-                    <select className="ps-input ps-select" value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Sort services">
-                        <option value="manual">Page order (drag to change)</option>
-                        <option value="title">Title A to Z</option>
-                    </select>
-                </div>
-
-                {rows.length === 0 ? (
-                    <p className="ps-empty">{items.length === 0 ? "No services yet. Add the first one." : "No services match your filters."}</p>
+                {hero.mediaType === "video" ? (
+                    <>
+                        <MediaField
+                            kind="video"
+                            label="Background video"
+                            help="Best: MP4, 10–30 seconds, under 80 MB. It plays muted on a loop."
+                            target="hero.media"
+                            value={hero.video.src}
+                            onChange={(v) => update((c) => { c.hero.video.src = v; })}
+                        />
+                        <MediaField
+                            label="Cover picture (optional)"
+                            help="Shown while the video loads and on phones that can't play it."
+                            target="hero.media"
+                            value={hero.video.poster}
+                            onChange={(v) => update((c) => { c.hero.video.poster = v; })}
+                        />
+                    </>
                 ) : (
-                    <ul className="ps-list">
-                        {rows.map((s, i) => {
-                            const index = pos(s);
-                            const icon = iconOf(s);
-                            return (
-                                <li key={s.id} className={`ps-item ps-svc ${canReorder && drag.over === i ? "is-over" : ""} ${s.status === "draft" ? "is-draft" : ""}`} {...(canReorder ? drag.rowProps(i) : {})}>
-                                    {canReorder ? (
-                                        <button type="button" className="ps-handle" aria-label={`Drag ${s.title} to reorder`} title="Drag to reorder" {...drag.handleProps(i)}><Icon name="grip" size={16} /></button>
-                                    ) : <span className="ps-handle is-off" aria-hidden="true"><Icon name="grip" size={16} /></span>}
-                                    <span className="ps-item-no">{index + 1}</span>
-                                    <span className="ps-svc-icon">{icon ? <img src={thumbOf(icon)} alt="" /> : <Icon name="image" size={18} />}</span>
-                                    <div className="ps-svc-main">
-                                        <strong>{s.title || "Untitled service"}</strong>
-                                        <small>{s.summary || "No summary yet"}</small>
-                                    </div>
-                                    {hasError(s.id) && <span className="ps-badge-error" title="Needs attention">!</span>}
-                                    <label className="ps-svc-switch" title={s.status === "published" ? "Shown on the page" : "Hidden from the page"}>
-                                        <Toggle checked={s.status === "published"} label={`Show ${s.title} on the page`} onChange={(v) => edit((d) => { d.items.find((x) => x.id === s.id).status = v ? "published" : "draft"; })} />
-                                        <span>{s.status === "published" ? "Shown" : "Hidden"}</span>
-                                    </label>
-                                    <div className="ps-item-tools">
-                                        {canReorder && <>
-                                            <button type="button" className="ps-iconbtn" aria-label="Move up" title="Move up" disabled={i === 0} onClick={() => edit((d) => { d.items = moveIn(d.items, index, index - 1); })}><Icon name="up" size={15} /></button>
-                                            <button type="button" className="ps-iconbtn" aria-label="Move down" title="Move down" disabled={i === rows.length - 1} onClick={() => edit((d) => { d.items = moveIn(d.items, index, index + 1); })}><Icon name="down" size={15} /></button>
-                                        </>}
-                                        <button type="button" className="ps-iconbtn" aria-label={`Edit ${s.title}`} title="Edit" onClick={() => openService(s)}><Icon name="edit" size={15} /></button>
-                                        <button type="button" className="ps-iconbtn is-danger" aria-label={`Delete ${s.title}`} title="Delete (moves to Trash)" onClick={() => askDelete({ what: s.title || "this service", onConfirm: () => edit((d) => { d.items = d.items.filter((x) => x.id !== s.id); }) })}><Icon name="trash" size={15} /></button>
-                                    </div>
-                                </li>
-                            );
-                        })}
-                    </ul>
+                    <>
+                        <MediaField
+                            label="Background photo"
+                            help="Wide, bright photos work best (at least 1600 pixels wide)."
+                            target="hero.media"
+                            value={hero.background.src}
+                            onChange={(v) => update((c) => { c.hero.background.src = v; })}
+                        />
+                        <TextInput
+                            label="Describe the photo"
+                            help="A short description for visitors who can't see it, e.g. “Drone flying over the airstrip”."
+                            target="hero.media"
+                            value={hero.background.alt}
+                            onChange={(v) => update((c) => { c.hero.background.alt = v; })}
+                        />
+                    </>
                 )}
-                {!canReorder && items.length > 1 && <p className="ps-hint">Reordering is available when the list is unfiltered and sorted by page order.</p>}
-                <ErrorLine errorKey="items" />
-            </div>
-        </section>
+            </Card>
+
+            <Card open title="Title and introduction" hint="The words on top of the banner.">
+                <TextInput
+                    label="Small line above the title"
+                    target="hero.slogan"
+                    value={hero.slogan}
+                    onChange={(v) => set("slogan", v)}
+                />
+                <HighlightArea
+                    label="Main title"
+                    help="Words in yellow stand out. Select some words and press the button."
+                    target="hero.title"
+                    value={hero.title}
+                    onChange={(v) => set("title", v)}
+                />
+                <TextArea
+                    label="Paragraph under the title"
+                    target="hero.lede"
+                    rows={4}
+                    value={hero.lede}
+                    onChange={(v) => set("lede", v)}
+                />
+            </Card>
+
+            <Card title="Banner buttons" hint="Two buttons under the paragraph.">
+                <TextInput
+                    label="First button text"
+                    help="This button scrolls down to the list of services."
+                    target="hero.primary"
+                    value={hero.primaryCta}
+                    onChange={(v) => set("primaryCta", v)}
+                />
+                <TextInput
+                    label="Second button text"
+                    help={`This button opens: ${apply.href} (change the link in step 4).`}
+                    target="hero.secondary"
+                    value={hero.secondaryCta}
+                    onChange={(v) => set("secondaryCta", v)}
+                />
+            </Card>
+
+            <Card title="Photo strip and numbers" hint="Small photos and counters below the banner.">
+                <Field
+                    label="Numbers in the banner"
+                    help="These are counted for you — nothing to type."
+                    target="hero.glance"
+                >
+                    <div className="ps-auto">
+                        <b>{pad(services.length)}</b> services · <b>{total}</b> activities
+                    </div>
+                </Field>
+
+                <div className="ps-list">
+                    {strip.map((img, i) => (
+                        <Row
+                            key={i}
+                            n={i + 1}
+                            target="hero.strip"
+                            onUp={() => update((c) => { c.strip = moveItem(c.strip, i, -1); })}
+                            onDown={() => update((c) => { c.strip = moveItem(c.strip, i, 1); })}
+                            onDelete={() => update((c) => { c.strip.splice(i, 1); })}
+                            canDelete={strip.length > 1}
+                        >
+                            <MediaField
+                                label={`Strip photo ${i + 1}`}
+                                target="hero.strip"
+                                value={img.src}
+                                onChange={(v) => update((c) => { c.strip[i].src = v; })}
+                            />
+                            <TextInput
+                                label="Describe the photo"
+                                target="hero.strip"
+                                value={img.alt}
+                                onChange={(v) => update((c) => { c.strip[i].alt = v; })}
+                            />
+                        </Row>
+                    ))}
+                </div>
+                {strip.length < 4 && (
+                    <Button className="ps-add" onClick={() => update((c) => { c.strip.push({ src: "", alt: "" }); })}>
+                        <Icon name="plus" /> Add a photo
+                    </Button>
+                )}
+            </Card>
+        </>
     );
 }
 
-/* the detail form for one service (works on its own copy until "Save service") */
-function ServiceDrawer({ state, onClose, onSave }) {
-    const { form, ...base } = useEd();
-    const [draft, setDraft] = useState(() => clone(state.item));
-    const [tried, setTried] = useState(false);
-    const [view, setView] = useState("edit");
-    const isNew = state.mode === "new";
-    const set = (patch) => setDraft((d) => ({ ...d, ...patch }));
+/* ============================================================
+   STEP 2 — INTRODUCTION
+   ============================================================ */
 
-    const errs = useMemo(() => {
-        const all = isNew ? [...form.items, draft] : form.items.map((x) => (x.id === draft.id ? draft : x));
-        return serviceErrors(draft, all, "dr.");
-    }, [draft, form.items, isNew]);
+function IntroEditor({ content }) {
+    const { update } = useEditor();
+    const o = content.overview;
+    return (
+        <Card open title="Introduction" hint="The short text shown before the list of services." target="intro.all">
+            <HighlightArea
+                label="Title"
+                target="intro.title"
+                value={o.title}
+                onChange={(v) => update((c) => { c.overview.title = v; })}
+            />
+            <TextArea
+                label="Paragraph"
+                target="intro.lede"
+                rows={4}
+                value={o.lede}
+                onChange={(v) => update((c) => { c.overview.lede = v; })}
+            />
+        </Card>
+    );
+}
 
-    useEffect(() => {
-        const onKey = (e) => e.key === "Escape" && onClose();
-        window.addEventListener("keydown", onKey);
-        return () => window.removeEventListener("keydown", onKey);
-    }, [onClose]);
+/* ============================================================
+   STEP 3 — SERVICES
+   ============================================================ */
 
-    const shown = tried ? errs : {};
-    const scoped = { form, ...base, errors: shown };
-    const icon = base.media.find((m) => m.id === draft.mediaId);
+function ServiceCard({ svc, index, total, open, onToggle }) {
+    const { update, focus, setOpenSvc } = useEditor();
+    const t = (part) => `svc:${svc.id}:${part}`;
+    const edit = (fn) => update((c) => fn(c.services[index]));
 
-    const submit = () => {
-        setTried(true);
-        if (Object.keys(errs).length) {
-            setView("edit");
-            setTimeout(() => document.querySelector(".ps-drawer .ps-field.has-error")?.scrollIntoView({ behavior: "smooth", block: "center" }), 60);
-            return;
-        }
-        onSave(draft, isNew);
+    const duplicate = () => {
+        const copy = clone(svc);
+        copy.id = createId("service");
+        copy.title = `${svc.title} (copy)`;
+        copy.activities = copy.activities.map((a) => ({ ...a, id: createId("act") }));
+        update((c) => { c.services.splice(index + 1, 0, copy); });
+        setOpenSvc(copy.id);
+    };
+
+    const remove = () => {
+        if (!window.confirm(`Delete "${svc.title}" and all its activities?`)) return;
+        update((c) => { c.services.splice(index, 1); });
+        setOpenSvc(null);
     };
 
     return (
-        <Ctx.Provider value={scoped}>
-            <div className="ps-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-                <aside className="ps-drawer" role="dialog" aria-modal="true" aria-labelledby="ps-drawer-title">
-                    <header className="ps-dialog-head">
-                        <div>
-                            <h2 id="ps-drawer-title">{isNew ? "Add service" : "Edit service"}</h2>
-                            <p>Saved to the page when you press Save service. It goes live when you publish.</p>
-                        </div>
-                        <button type="button" className="ps-iconbtn" aria-label="Close" onClick={onClose}><Icon name="close" size={18} /></button>
-                    </header>
+        <article className={`ps-acc ${open ? "is-open" : ""}`} data-target={t("all")}>
+            <button type="button" className="ps-acc__head" aria-expanded={open} onClick={onToggle}>
+                <span className="ps-acc__n">{pad(index + 1)}</span>
+                <span className="ps-acc__title">
+                    <strong>{svc.title || "Untitled service"}</strong>
+                    <small>{svc.activities.length} activities</small>
+                </span>
+                <span className="ps-chevron"><Icon name={open ? "up" : "down"} /></span>
+            </button>
 
-                    <div className="ps-drawer-tabs">
-                        <div className="ps-seg is-small" role="tablist" aria-label="Service view">
-                            <button type="button" role="tab" aria-selected={view === "edit"} className={view === "edit" ? "is-on" : ""} onClick={() => setView("edit")}>Edit</button>
-                            <button type="button" role="tab" aria-selected={view === "preview"} className={view === "preview" ? "is-on" : ""} onClick={() => setView("preview")}>Preview</button>
-                        </div>
-                    </div>
+            {open && (
+                <div className="ps-acc__body">
+                    <TextInput
+                        label="Service name"
+                        target={t("title")}
+                        value={svc.title}
+                        onChange={(v) => edit((s) => { s.title = v; })}
+                    />
+                    <TextArea
+                        label="Short summary"
+                        help="One or two sentences under the service name."
+                        target={t("summary")}
+                        rows={3}
+                        value={svc.summary}
+                        onChange={(v) => edit((s) => { s.summary = v; })}
+                    />
 
-                    <div className="ps-drawer-body">
-                        {view === "edit" ? (
-                            <>
-                                <Field
-                                    label="Title"
-                                    errorKey="dr.title"
-                                    value={draft.title}
-                                    max={100}
-                                    onChange={(v) => setDraft((d) => ({ ...d, title: v, slug: d.slugAuto !== false ? slugify(v) : d.slug }))}
+                    <div className="ps-sub">Photos <small>(three pictures shown beside the activities)</small></div>
+                    <div className="ps-list">
+                        {svc.images.map((img, i) => (
+                            <div className="ps-nested" key={i}>
+                                <MediaField
+                                    label={`Photo ${i + 1}`}
+                                    target={t(`img:${i}`)}
+                                    value={img.src}
+                                    onChange={(v) => edit((s) => { s.images[i].src = v; })}
                                 />
-                                <Field label="Page address" prefix="/services/" errorKey="dr.slug" value={draft.slug} onChange={(v) => set({ slug: slugify(v), slugAuto: false })} hint="Created from the title." />
-                                <SelectField label="Status" errorKey="dr.status" value={draft.status} onChange={(v) => set({ status: v || "draft" })} options={STATUS.map((s) => ({ value: s.value, label: s.label }))} placeholder="Draft" hint="Draft is hidden from visitors." />
-                                <Field label="Summary" errorKey="dr.summary" value={draft.summary} max={200} rows={2} onChange={(v) => set({ summary: v })} hint="Shown on the card in the list." />
-                                <Field label="Detail text" errorKey="dr.description" value={draft.description} max={2000} rows={7} onChange={(v) => set({ description: v })} hint="Shown on the service’s own page. Press Enter twice for a new paragraph." />
-                                <MediaField label="Icon" accept="image" mediaId={draft.mediaId} onChange={(id) => setDraft((d) => ({ ...d, mediaId: id }))} hint="A square SVG or PNG works best." />
-                            </>
-                        ) : (
-                            <div className="ps-detail">
-                                <p className="ps-hint">How this service looks on the public site.</p>
-                                <article className="ps-pv-service is-static">
-                                    <span className="ps-pv-service-top"><b>{draft.status === "published" ? "Live" : "Draft"}</b>{icon && <img src={thumbOf(icon)} alt="" />}</span>
-                                    <strong>{draft.title || "Untitled service"}</strong>
-                                    <p>{draft.summary || "No summary yet."}</p>
-                                </article>
-                                <h3 className="ps-detail-title">{draft.title || "Untitled service"}</h3>
-                                {(draft.description || "").split("\n").filter(Boolean).map((line, i) => <p className="ps-detail-text" key={i}>{line}</p>)}
-                                {!draft.description && <p className="ps-detail-text is-empty">No detail text yet.</p>}
+                                <TextInput
+                                    label="Describe the photo"
+                                    target={t(`img:${i}`)}
+                                    value={img.alt}
+                                    onChange={(v) => edit((s) => { s.images[i].alt = v; })}
+                                />
                             </div>
-                        )}
+                        ))}
                     </div>
 
-                    <footer className="ps-drawer-foot">
-                        {tried && Object.keys(errs).length > 0 && <span className="ps-error"><Icon name="alert" size={13} /> Fix {Object.keys(errs).length} field{Object.keys(errs).length === 1 ? "" : "s"} to continue.</span>}
-                        <div>
-                            <button type="button" className="ps-btn-outline" onClick={onClose}>Cancel</button>
-                            <button type="button" className="ps-btn-yellow" onClick={submit}>{isNew ? "Add service" : "Save service"}</button>
+                    <div className="ps-sub">Activities <small>(what is included)</small></div>
+                    <div className="ps-list" data-target={t("acts")}>
+                        {svc.activities.map((a, i) => (
+                            <Row
+                                key={a.id}
+                                n={i + 1}
+                                target={t(`act:${i}`)}
+                                onUp={() => edit((s) => { s.activities = moveItem(s.activities, i, -1); })}
+                                onDown={() => edit((s) => { s.activities = moveItem(s.activities, i, 1); })}
+                                onDelete={() => edit((s) => { s.activities.splice(i, 1); })}
+                            >
+                                <TextInput
+                                    label="Activity name"
+                                    target={t(`act:${i}`)}
+                                    value={a.name}
+                                    onChange={(v) => edit((s) => { s.activities[i].name = v; })}
+                                />
+                                <TextArea
+                                    label="One-sentence explanation"
+                                    target={t(`act:${i}`)}
+                                    rows={2}
+                                    value={a.detail}
+                                    onChange={(v) => edit((s) => { s.activities[i].detail = v; })}
+                                />
+                            </Row>
+                        ))}
+                    </div>
+                    <Button className="ps-add" onClick={() => { edit((s) => { s.activities.push(createActivity()); }); focus(t("acts")); }}>
+                        <Icon name="plus" /> Add an activity
+                    </Button>
+
+                    <div className="ps-acc__tools">
+                        <Button className="ps-btn--sm" onClick={() => update((c) => { c.services = moveItem(c.services, index, -1); })} disabled={index === 0}>
+                            <Icon name="up" size={14} /> Move earlier
+                        </Button>
+                        <Button className="ps-btn--sm" onClick={() => update((c) => { c.services = moveItem(c.services, index, 1); })} disabled={index === total - 1}>
+                            <Icon name="down" size={14} /> Move later
+                        </Button>
+                        <Button className="ps-btn--sm" onClick={duplicate}><Icon name="copy" size={14} /> Duplicate</Button>
+                        <Button variant="danger" className="ps-btn--sm" onClick={remove} disabled={total <= 1}>
+                            <Icon name="trash" size={14} /> Delete service
+                        </Button>
+                    </div>
+                </div>
+            )}
+        </article>
+    );
+}
+
+function ServicesEditor({ content, openSvc }) {
+    const { update, setOpenSvc, focus } = useEditor();
+    const { services } = content;
+
+    return (
+        <Card
+            open
+            title="Our services"
+            hint={`${services.length} services. Click one to open it, and the website jumps to the same service.`}
+        >
+            <div className="ps-accs">
+                {services.map((s, i) => (
+                    <ServiceCard
+                        key={s.id}
+                        svc={s}
+                        index={i}
+                        total={services.length}
+                        open={openSvc === s.id}
+                        onToggle={() => {
+                            const next = openSvc === s.id ? null : s.id;
+                            setOpenSvc(next);
+                            if (next) focus(`svc:${next}:all`);
+                        }}
+                    />
+                ))}
+            </div>
+            <Button
+                className="ps-add"
+                onClick={() => {
+                    const s = createService();
+                    update((c) => { c.services.push(s); });
+                    setOpenSvc(s.id);
+                }}
+            >
+                <Icon name="plus" /> Add a new service
+            </Button>
+        </Card>
+    );
+}
+
+/* ============================================================
+   STEP 4 — APPLY
+   ============================================================ */
+
+function ApplyEditor({ content }) {
+    const { update } = useEditor();
+    const a = content.apply;
+    const set = (k, v) => update((c) => { c.apply[k] = v; });
+
+    return (
+        <>
+            <Card open title="Apply section" hint="Title and paragraph of the dark section at the end." target="apply.all">
+                <HighlightArea label="Title" target="apply.title" value={a.title} onChange={(v) => set("title", v)} />
+                <TextArea label="Paragraph" target="apply.lede" rows={4} value={a.lede} onChange={(v) => set("lede", v)} />
+            </Card>
+
+            <Card title="How to apply" hint="Short steps shown as a numbered list." target="apply.steps">
+                <div className="ps-list" data-target="apply.steps">
+                    {a.steps.map((step, i) => (
+                        <Row
+                            key={i}
+                            n={i + 1}
+                            target="apply.steps"
+                            onUp={() => update((c) => { c.apply.steps = moveItem(c.apply.steps, i, -1); })}
+                            onDown={() => update((c) => { c.apply.steps = moveItem(c.apply.steps, i, 1); })}
+                            onDelete={() => update((c) => { c.apply.steps.splice(i, 1); })}
+                            canDelete={a.steps.length > 1}
+                        >
+                            <TextInput
+                                label={`Step ${i + 1}`}
+                                target="apply.steps"
+                                value={step}
+                                onChange={(v) => update((c) => { c.apply.steps[i] = v; })}
+                            />
+                        </Row>
+                    ))}
+                </div>
+                <Button className="ps-add" onClick={() => update((c) => { c.apply.steps.push("New step"); })}>
+                    <Icon name="plus" /> Add a step
+                </Button>
+            </Card>
+
+            <Card title="Apply button" hint="Also used by the second banner button and the floating button." target="apply.button">
+                <TextInput label="Button text" target="apply.button" value={a.buttonLabel} onChange={(v) => set("buttonLabel", v)} />
+                <TextInput
+                    label="Where the button goes"
+                    help="For example /apply"
+                    target="apply.button"
+                    value={a.href}
+                    onChange={(v) => set("href", v)}
+                />
+            </Card>
+
+            <Card title="Apply picture" hint="The picture next to the apply steps." target="apply.image">
+                <MediaField
+                    label="Picture"
+                    target="apply.image"
+                    value={a.image.src}
+                    onChange={(v) => update((c) => { c.apply.image.src = v; })}
+                />
+                <TextInput
+                    label="Describe the picture"
+                    target="apply.image"
+                    value={a.image.alt}
+                    onChange={(v) => update((c) => { c.apply.image.alt = v; })}
+                />
+            </Card>
+        </>
+    );
+}
+
+/* ============================================================
+   STEP 5 — SETTINGS
+   ============================================================ */
+
+function SettingsEditor({ content, history }) {
+    const { update } = useEditor();
+    const { seo, labels } = content;
+
+    return (
+        <>
+            <Card open title="Google and social media" hint="How the page appears in search results and when the link is shared.">
+                <TextInput
+                    label="Page title"
+                    value={seo.title}
+                    onChange={(v) => update((c) => { c.seo.title = v; })}
+                />
+                <TextArea
+                    label="Short description"
+                    help="Aim for under 160 letters."
+                    max={160}
+                    rows={3}
+                    value={seo.description}
+                    onChange={(v) => update((c) => { c.seo.description = v; })}
+                />
+                <MediaField
+                    label="Sharing picture"
+                    help="Shown when the link is shared on social media."
+                    value={seo.image}
+                    onChange={(v) => update((c) => { c.seo.image = v; })}
+                />
+                <TextInput
+                    label="Page address"
+                    help="Normally /services — leave as is unless you know why to change it."
+                    value={seo.canonical}
+                    onChange={(v) => update((c) => { c.seo.canonical = v; })}
+                />
+            </Card>
+
+            <Card title="Labels" hint="Small words used around the page. Usually no need to change.">
+                <TextInput
+                    label="Label above introduction and activities"
+                    value={labels.includes}
+                    onChange={(v) => update((c) => { c.labels.includes = v; })}
+                />
+                <div className="ps-grid2">
+                    <TextInput
+                        label="Word for “Service 1 of 10”"
+                        value={labels.serviceOf}
+                        onChange={(v) => update((c) => { c.labels.serviceOf = v; })}
+                    />
+                    <TextInput
+                        label="Word for “4 activities”"
+                        value={labels.activities}
+                        onChange={(v) => update((c) => { c.labels.activities = v; })}
+                    />
+                </div>
+            </Card>
+
+            <Card title="Recent changes" hint="Who changed what.">
+                {history.length === 0 ? (
+                    <p className="ps-empty">No changes recorded yet.</p>
+                ) : (
+                    history.map((h, i) => (
+                        <div className="ps-hist" key={h.id || i}>
+                            <strong>{h.action}</strong>
+                            <span>{h.label}</span>
+                            <small>{h.user} · {h.at}</small>
                         </div>
-                    </footer>
-                </aside>
-            </div>
-        </Ctx.Provider>
+                    ))
+                )}
+            </Card>
+        </>
     );
 }
 
-/* ====================================================================
-   LIVE PREVIEW PANEL  (draft preview + the real public page)
-==================================================================== */
+/* ============================================================
+   LIVE PREVIEW (the real website)
+   ============================================================ */
 
-function DraftPreview({ form, media, onEdit }) {
-    const shown = form.items.filter((s) => s.status === "published");
-    const hiddenCount = form.items.length - shown.length;
-
-    return (
-        <div className="ps-pv-scroll">
-            <div className="ps-pv">
-                <section className="ps-pv-sec">
-                    {form.page.visible ? (
-                        <>
-                            <header className="ps-pv-head">
-                                <h2><Hl text={form.page.heading} /></h2>
-                                {form.page.intro && <p>{form.page.intro}</p>}
-                            </header>
-
-                            {shown.length === 0 && <p className="ps-pv-none">No published services yet.</p>}
-                            <div className="ps-pv-services">
-                                {shown.map((s, i) => {
-                                    const icon = media.find((m) => m.id === s.mediaId);
-                                    return (
-                                        <button key={s.id} type="button" className="ps-pv-service" title="Click to edit this service" onClick={() => onEdit(s.id)}>
-                                            <span className="ps-pv-service-top"><b>{String(i + 1).padStart(2, "0")}</b>{icon && <img src={thumbOf(icon)} alt="" />}</span>
-                                            <strong>{s.title || "Untitled service"}</strong>
-                                            <p>{s.summary}</p>
-                                        </button>
-                                    );
-                                })}
-                            </div>
-
-                            {form.page.ctaLabel && <div className="ps-pv-btns"><span>{form.page.ctaLabel}</span></div>}
-                            {hiddenCount > 0 && <p className="ps-pv-note">{hiddenCount} draft service{hiddenCount === 1 ? " is" : "s are"} hidden from visitors.</p>}
-                        </>
-                    ) : (
-                        <div className="ps-pv-hidden">The Services page is hidden from the site</div>
-                    )}
-                </section>
-            </div>
-        </div>
-    );
-}
-
-function LivePanel({ form, media, liveUrl, reloadKey, onReload, onClose, status, onEdit }) {
-    const [view, setView] = useState("draft"); // draft | live
+function LivePreview({ content, src, focusReq, reloadKey, dirty, onJump, onRefresh }) {
+    const frameRef = useRef(null);
+    const stageRef = useRef(null);
+    const jumpRef = useRef(onJump);
+    const hlTimer = useRef(0);
+    const [ready, setReady] = useState(false);
+    const [failed, setFailed] = useState(false);
+    const [stale, setStale] = useState(false);
+    const [showing, setShowing] = useState("");
     const [device, setDevice] = useState("desktop");
+    const [size, setSize] = useState({ w: 600, h: 600 });
+
+    jumpRef.current = onJump;
+
+    const getDoc = () => {
+        try {
+            return frameRef.current?.contentDocument || null;
+        } catch (e) {
+            return null;
+        }
+    };
+
+    /* measure the available space */
+    useEffect(() => {
+        const el = stageRef.current;
+        if (!el) return undefined;
+        const read = () => setSize({ w: el.clientWidth, h: el.clientHeight });
+        read();
+        const ro = new ResizeObserver(read);
+        ro.observe(el);
+        return () => ro.disconnect();
+    }, []);
+
+    useEffect(() => () => clearTimeout(hlTimer.current), []);
+
+    /* when the iframe loads: wait for the page to render, then connect */
+    const onLoad = () => {
+        setReady(false);
+        setFailed(false);
+        let tries = 0;
+        const wait = () => {
+            const doc = getDoc();
+            if (!doc) return setFailed(true);
+            if (doc.querySelector(".sx") && doc.querySelector(".sx-hero")) {
+                if (!doc.getElementById("psb-style")) {
+                    const st = doc.createElement("style");
+                    st.id = "psb-style";
+                    st.textContent = PREVIEW_CSS;
+                    doc.head.appendChild(st);
+                    const badge = doc.createElement("div");
+                    badge.id = "psb-badge";
+                    doc.body.appendChild(badge);
+                    doc.addEventListener(
+                        "click",
+                        (e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const t = detectTarget(e.target);
+                            if (t) jumpRef.current(t);
+                        },
+                        true
+                    );
+                }
+                return setReady(true);
+            }
+            tries += 1;
+            return tries < 60 ? setTimeout(wait, 100) : setFailed(true);
+        };
+        wait();
+    };
+
+    /* show the unsaved draft inside the real page */
+    useEffect(() => {
+        if (!ready) return undefined;
+        const id = setTimeout(() => {
+            const doc = getDoc();
+            if (doc) {
+                try {
+                    setStale(applyDraft(doc, content));
+                } catch (e) {
+                    /* never break the editor because of the preview */
+                }
+            }
+        }, 120);
+        return () => clearTimeout(id);
+    }, [content, ready]);
+
+    /* scroll + highlight */
+    useEffect(() => {
+        if (!ready) return;
+        const doc = getDoc();
+        if (!doc) return;
+        const win = doc.defaultView;
+        const badge = doc.getElementById("psb-badge");
+        const clear = () => {
+            doc.querySelectorAll(".psb-hl").forEach((n) => n.classList.remove("psb-hl", "psb-hl--in"));
+            badge && badge.classList.remove("on");
+        };
+
+        clearTimeout(hlTimer.current);
+        if (!focusReq.t) {
+            hlTimer.current = setTimeout(clear, 2500);
+            return;
+        }
+
+        const found = resolveTarget(doc, focusReq.t);
+        doc.querySelectorAll(".psb-hl").forEach((n) => n.classList.remove("psb-hl", "psb-hl--in"));
+        if (!found) {
+            badge && badge.classList.remove("on");
+            setShowing("");
+            return;
+        }
+
+        const { el, label, inset } = found;
+        setShowing(label);
+        const holder = el.closest("section, header") || el;
+        [holder, el].forEach((n) => n.classList.contains("sx-rv") && n.classList.add("in"));
+        holder.querySelectorAll(".sx-rv").forEach((n) => n.classList.add("in"));
+
+        el.classList.add("psb-hl");
+        if (inset) el.classList.add("psb-hl--in");
+        if (badge) {
+            badge.textContent = label;
+            badge.classList.add("on");
+        }
+
+        const r = el.getBoundingClientRect();
+        const vh = win.innerHeight;
+        const tall = r.height > vh * 0.7;
+        const y = r.top + win.scrollY - (tall ? 90 : Math.max(90, (vh - r.height) / 2));
+        win.scrollTo({ top: Math.max(0, y), behavior: "smooth" });
+    }, [focusReq, ready]);
+
+    const dw = DEVICES[device].width;
+    const scale = Math.min(1, size.w / dw);
 
     return (
-        <aside className="ps-preview" aria-label="Live preview">
-            <header className="ps-preview-head">
-                <div className="ps-seg" role="tablist" aria-label="Preview type">
-                    <button type="button" role="tab" aria-selected={view === "draft"} className={view === "draft" ? "is-on" : ""} onClick={() => setView("draft")}>Draft preview</button>
-                    <button type="button" role="tab" aria-selected={view === "live"} className={view === "live" ? "is-on" : ""} onClick={() => setView("live")}>Live site</button>
+        <aside className="ps-pv" aria-label="Preview of the real Services page">
+            <div className="ps-pvhead">
+                <div>
+                    <strong>The real Services page</strong>
+                    <small>{dirty ? "Showing your unsaved changes" : "Matches your saved draft"}</small>
                 </div>
-                <div className="ps-preview-tools">
-                    <div className="ps-seg is-small" role="group" aria-label="Device">
-                        <button type="button" className={device === "desktop" ? "is-on" : ""} onClick={() => setDevice("desktop")}>Desktop</button>
-                        <button type="button" className={device === "mobile" ? "is-on" : ""} onClick={() => setDevice("mobile")}>Mobile</button>
+                <div className="ps-pvtools">
+                    <div className="ps-seg" role="group" aria-label="Screen size">
+                        {Object.entries(DEVICES).map(([id, d]) => (
+                            <button
+                                key={id}
+                                type="button"
+                                className={device === id ? "is-on" : ""}
+                                onClick={() => setDevice(id)}
+                            >
+                                {d.label}
+                            </button>
+                        ))}
                     </div>
-                    {view === "live" && <button type="button" className="ps-iconbtn" aria-label="Reload live page" title="Reload live page" onClick={onReload}><Icon name="refresh" size={16} /></button>}
-                    <a className="ps-iconbtn" href={liveUrl} target="_blank" rel="noreferrer" aria-label="Open live page in a new tab" title="Open live page in a new tab"><Icon name="external" size={16} /></a>
-                    <button type="button" className="ps-iconbtn" aria-label="Hide preview" title="Hide preview" onClick={onClose}><Icon name="close" size={16} /></button>
+                    <button type="button" className="ps-iconbtn" onClick={onRefresh} title="Reload preview" aria-label="Reload preview">
+                        <Icon name="refresh" size={15} />
+                    </button>
+                    <a className="ps-iconbtn" href={src} target="_blank" rel="noreferrer" title="Open the page in a new tab" aria-label="Open the page in a new tab">
+                        <Icon name="external" size={15} />
+                    </a>
                 </div>
-            </header>
+            </div>
 
-            <p className="ps-preview-note">
-                {view === "draft"
-                    ? "Built from what you see on screen, including unsaved edits. Click a card to edit it."
-                    : status === "published" ? "The real public page, as visitors see it now. It updates after you publish." : "The real public page. It will not show your changes until you publish."}
+            <p className="ps-looking">
+                <Icon name="target" size={15} />
+                {showing ? <>Showing: <b>{showing}</b></> : "Click any box on the left to see where it is on the page."}
             </p>
 
-            <div className={`ps-preview-frame is-${device}`}>
-                {view === "draft" ? (
-                    <DraftPreview form={form} media={media} onEdit={onEdit} />
-                ) : (
-                    <iframe key={reloadKey} className="ps-iframe" src={liveUrl} title="Live Services page" loading="lazy" />
+            {stale && (
+                <div className="ps-pv__notice">
+                    You added, removed or moved a service. Press <b>Save draft</b>, then the reload button to see it here.
+                </div>
+            )}
+
+            <div className="ps-pv__stage" ref={stageRef}>
+                {!ready && !failed && <div className="ps-pv__loading"><span className="ps-spinner" aria-hidden="true" />Opening the real Services page…</div>}
+                {failed && (
+                    <div className="ps-pv__help" role="alert">
+                        <strong>The Services page did not answer.</strong>
+                        <span>Check that <code>{src}</code> opens, then press the reload button.</span>
+                    </div>
                 )}
+                <div className="ps-pv__device" style={{ width: dw * scale, height: size.h }}>
+                    <iframe
+                        key={reloadKey}
+                        ref={frameRef}
+                        title="Live Services page"
+                        src={src}
+                        onLoad={onLoad}
+                        style={{
+                            width: dw,
+                            height: size.h / scale,
+                            transform: `scale(${scale})`,
+                        }}
+                    />
+                </div>
             </div>
         </aside>
     );
 }
 
-/* ====================================================================
-   PAGE
-==================================================================== */
+/* ============================================================
+   MAIN PAGE
+   ============================================================ */
 
-const CHANGE_LABELS = { page: "Page text and button", items: "Service offerings", seo: "Page settings" };
+export default function AdminPSBServices({ services: propServices }) {
+    const page = usePage();
+    const server = propServices || page.props.services;
 
-export default function AdminPSBServices() {
-    const { props } = usePage();
-    const live = Boolean(props.services?.content);
-    const liveUrl = props.services?.liveUrl || DEFAULT_LIVE_URL;
+    const [content, setContent] = useState(() => normalizeContent(server?.content || defaultServicesContent));
+    const [meta, setMeta] = useState(server?.meta || defaultServicesMeta);
+    const [catalog, setCatalog] = useState(server?.catalog || defaultServicesCatalog);
+    const [history, setHistory] = useState(server?.history || defaultServicesHistory);
+    const [saved, setSaved] = useState(() => JSON.stringify(normalizeContent(server?.content || defaultServicesContent)));
 
-    const seed = useRef(
-        live
-            ? { content: props.services.content, meta: props.services.meta, catalog: props.services.catalog, history: props.services.history || [] }
-            : { content: sampleContent, meta: sampleMeta, catalog: sampleCatalog, history: sampleHistory }
-    ).current;
-
-    const [saved, setSaved] = useState(() => clone(seed.content));
-    const [form, setForm] = useState(() => clone(seed.content));
-    const [meta, setMeta] = useState(seed.meta);
-    const [localHistory, setLocalHistory] = useState(seed.history);
-    const [mediaList, setMediaList] = useState(seed.catalog.media);
-
-    const media = live ? [...mediaList, ...(props.services.catalog?.media || []).filter((m) => !mediaList.some((x) => x.id === m.id))] : mediaList;
-    const history = live ? props.services.history || [] : localHistory;
-
-    const [tab, setTab] = useState("content");
-    const [showPreview, setShowPreview] = useState(true);
+    const [step, setStep] = useState("hero");
+    const [pane, setPane] = useState("edit"); /* small screens: edit | preview */
+    const [openSvc, setOpenSvc] = useState(null);
+    const [focusReq, setFocusReq] = useState({ t: null, n: 0 });
     const [reloadKey, setReloadKey] = useState(0);
-    const [submitted, setSubmitted] = useState(false);
     const [busy, setBusy] = useState(false);
-    const [dialog, setDialog] = useState(null); // { type: publish | schedule | unpublish | delete, ... }
-    const [picker, setPicker] = useState(null);
-    const [drawer, setDrawer] = useState(null); // { mode: new | edit, item }
-    const [menu, setMenu] = useState(false);
+    const [dialog, setDialog] = useState(null);
     const [toast, setToast] = useState(null);
+    const [tip, setTip] = useState(() => {
+        try {
+            return localStorage.getItem("psb-services-tip-v2") !== "off";
+        } catch (e) {
+            return true;
+        }
+    });
     const [scheduleAt, setScheduleAt] = useState("");
-    const busyRef = useRef(false);
-    const menuRef = useRef(null);
 
-    useEffect(() => { if (live) setMeta(props.services.meta); }, [live, props.services?.meta]);
+    const contentRef = useRef(content);
+    contentRef.current = content;
+    const editorRef = useRef(null);
+    const firstStep = useRef(true);
 
-    const dirty = useMemo(() => !sameJson(form, saved), [form, saved]);
-    const allErrors = useMemo(() => validate(form), [form]);
-    const errors = useMemo(() => ({ ...(props.errors || {}), ...(submitted ? allErrors : {}) }), [props.errors, submitted, allErrors]);
-    const errorCountFor = (key) => Object.keys(errors).filter((k) => sectionOfKey(k) === key).length;
-    const totalErrors = Object.keys(allErrors).length;
+    const liveUrl = server?.liveUrl || defaultServicesLiveUrl;
+    const dirty = useMemo(() => JSON.stringify(content) !== saved, [content, saved]);
 
-    const changedKeys = useMemo(() => ["page", "items", "seo"].filter((k) => !sameJson(form[k], saved[k])), [form, saved]);
-    const changedLabels = changedKeys.map((k) => CHANGE_LABELS[k]);
-    const unpublished = dirty || meta.hasUnpublishedChanges;
-    const publishedCount = form.items.filter((s) => s.status === "published").length;
+    /* ---------- reset when the server sends new data ---------- */
+    useEffect(() => {
+        if (!server) return;
+        const next = normalizeContent(server.content || defaultServicesContent);
+        setContent(next);
+        setSaved(JSON.stringify(next));
+        setMeta(server.meta || defaultServicesMeta);
+        setCatalog(server.catalog || defaultServicesCatalog);
+        setHistory(server.history || defaultServicesHistory);
+    }, [server]);
+
+    /* ---------- helpers shared with every input ---------- */
+    const update = useCallback((fn) => {
+        setContent((current) => {
+            const next = clone(current);
+            fn(next);
+            return next;
+        });
+    }, []);
+
+    const notify = useCallback((text, kind = "ok") => {
+        setToast({ text, kind, id: Date.now() });
+    }, []);
 
     useEffect(() => {
         if (!toast) return undefined;
-        const t = setTimeout(() => setToast(null), 5000);
-        return () => clearTimeout(t);
+        const id = setTimeout(() => setToast(null), 4500);
+        return () => clearTimeout(id);
     }, [toast]);
 
+    const focus = useCallback((t) => setFocusReq((r) => ({ t, n: r.n + 1 })), []);
+    const blur = useCallback(() => setFocusReq((r) => ({ t: null, n: r.n + 1 })), []);
+
+    /* click on the live page -> open the matching input */
+    const jump = useCallback(
+        (t) => {
+            setStep(t.startsWith("svc:") ? "services" : t.split(".")[0]);
+            setPane("edit");
+            if (t.startsWith("svc:")) setOpenSvc(t.split(":")[1]);
+            focus(t);
+            setTimeout(() => {
+                const el = editorRef.current?.querySelector(`[data-target="${CSS.escape(t)}"]`);
+                if (!el) return;
+                /* open every foldable block around it */
+                for (let d = el.closest("details"); d; d = d.parentElement && d.parentElement.closest("details")) d.open = true;
+                el.scrollIntoView({ behavior: "smooth", block: "center" });
+                el.classList.add("is-flash");
+                setTimeout(() => el.classList.remove("is-flash"), 1800);
+                const input = el.querySelector("input:not([type=file]),textarea");
+                if (input) input.focus({ preventScroll: true });
+            }, 160);
+        },
+        [focus]
+    );
+
+    /* going to a new step also moves the live page */
     useEffect(() => {
-        const close = (e) => { if (menuRef.current && !menuRef.current.contains(e.target)) setMenu(false); };
-        document.addEventListener("mousedown", close);
-        return () => document.removeEventListener("mousedown", close);
-    }, []);
-
-    /* warn before leaving with unsaved changes */
-    useEffect(() => {
-        const beforeUnload = (e) => { if (dirty) { e.preventDefault(); e.returnValue = ""; } };
-        window.addEventListener("beforeunload", beforeUnload);
-        const off = router.on("before", () => {
-            if (dirty && !busyRef.current && !window.confirm("You have unsaved changes. Leave this page and discard them?")) return false;
-            return undefined;
-        });
-        return () => { window.removeEventListener("beforeunload", beforeUnload); if (typeof off === "function") off(); };
-    }, [dirty]);
-
-    const edit = (fn) => setForm((f) => { const copy = clone(f); fn(copy); return copy; });
-    const askDelete = (info) => setDialog({ type: "delete", ...info });
-    const pickMedia = (opts) => setPicker(opts);
-    const openService = (item) => setDrawer(item ? { mode: "edit", item } : { mode: "new", item: { id: uid(), title: "", slug: "", slugAuto: true, status: "draft", summary: "", description: "", mediaId: null } });
-    const editById = (id) => { const item = form.items.find((s) => s.id === id); if (item) setDrawer({ mode: "edit", item }); };
-
-    const addHistory = (action, label, changes = []) =>
-        setLocalHistory((h) => [{ id: Date.now(), user: "You", action, label, at: new Date().toISOString(), changes }, ...h]);
-    const diffs = () => changedLabels.map((l) => ({ field: l, from: "Previous version", to: "Updated" }));
-    const finishBusy = () => { setBusy(false); busyRef.current = false; };
-
-    const jumpToFirstError = () => {
-        const first = Object.keys(allErrors)[0];
-        if (!first) return;
-        if (sectionOfKey(first) === "seo") { setTab("seo"); return; }
-        setTab("content");
-        const match = first.match(/^items\.([^.]+)\./);
-        if (match) {
-            const item = form.items.find((s) => s.id === match[1]);
-            if (item) { setDrawer({ mode: "edit", item }); return; }
-        }
-        setTimeout(() => document.querySelector(".ps-editor .ps-field.has-error, .ps-editor .ps-error")?.scrollIntoView({ behavior: "smooth", block: "center" }), 80);
-    };
-
-    const saveService = (item, isNew) => {
-        edit((d) => {
-            if (isNew) d.items.push(item);
-            else d.items = d.items.map((s) => (s.id === item.id ? item : s));
-        });
-        setDrawer(null);
-        setToast({ tone: "ok", text: isNew ? `“${item.title}” added. It goes live when you publish.` : `“${item.title}” updated. It goes live when you publish.` });
-    };
-
-    /* ---- actions ---- */
-    const saveDraft = () => {
-        if (!dirty || busy) return;
-        setBusy(true); busyRef.current = true;
-        const done = () => {
-            setSaved(clone(form));
-            setMeta((m) => ({ ...m, hasUnpublishedChanges: m.status === "published" ? true : m.hasUnpublishedChanges, updatedBy: "You", updatedAt: new Date().toISOString() }));
-            if (!live) addHistory("UPDATE", changedLabels.join(", ") || "Services page", diffs());
-            setToast({ tone: "ok", text: totalErrors ? `Draft saved. ${totalErrors} field${totalErrors === 1 ? "" : "s"} still need attention before you can publish.` : "Draft saved. Visitors still see the published version." });
-            finishBusy();
+        const first = contentRef.current.services[0]?.id;
+        const map = {
+            hero: "hero.all",
+            intro: "intro.all",
+            apply: "apply.all",
+            services: openSvc ? `svc:${openSvc}:all` : first ? `svc:${first}:all` : null,
         };
-        if (live) router.put(ENDPOINTS.save, { content: form }, { preserveScroll: true, onSuccess: done, onError: () => { finishBusy(); setSubmitted(true); setToast({ tone: "error", text: "The server rejected some values. Check the highlighted fields." }); } });
-        else setTimeout(done, 350);
+        if (map[step]) focus(map[step]);
+        if (firstStep.current) firstStep.current = false;
+        else if (editorRef.current) editorRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [step]);
+
+    /* ---------- uploads ---------- */
+    const uploadMedia = useCallback(
+        async (file, kind = "image") => {
+            const isVideo = kind === "video";
+            if (isVideo ? !file.type.startsWith("video/") : !file.type.startsWith("image/")) {
+                notify(isVideo ? "Please choose a video file (MP4 works best)." : "Please choose a picture file (JPG, PNG or WebP).", "error");
+                return "";
+            }
+            const maxMb = isVideo ? 80 : 8;
+            if (file.size > maxMb * 1024 * 1024) {
+                notify(`That file is too big. Please keep it under ${maxMb} MB.`, "error");
+                return "";
+            }
+
+            const form = new FormData();
+            form.append("file", file);
+            try {
+                const response = await fetch(ENDPOINTS.upload, {
+                    method: "POST",
+                    headers: {
+                        "X-CSRF-TOKEN": document.querySelector('meta[name="csrf-token"]')?.content || "",
+                        Accept: "application/json",
+                    },
+                    body: form,
+                });
+                if (!response.ok) throw new Error("The upload did not work. Please try again.");
+                const result = await response.json();
+                const item = result.media || result;
+                const url = item.url || item.path;
+                setCatalog((c) => ({ ...c, media: [...(c.media || []), { ...item, url, type: item.type || (isVideo ? "video" : "image") }] }));
+                notify("Uploaded.");
+                return url;
+            } catch (error) {
+                notify(error.message || "Unable to upload. Please try again.", "error");
+                return "";
+            }
+        },
+        [notify]
+    );
+
+    /* ---------- saving ---------- */
+    const submit = (url, method, data, doneText) => {
+        setBusy(true);
+        router[method](url, data, {
+            preserveScroll: true,
+            onSuccess: (response) => {
+                const returned = response?.props?.services;
+                const nextContent = returned?.content ? normalizeContent(returned.content) : contentRef.current;
+                if (returned?.content) setContent(nextContent);
+                setSaved(JSON.stringify(nextContent));
+                if (returned?.meta) setMeta(returned.meta);
+                if (returned?.history) setHistory(returned.history);
+                setReloadKey((k) => k + 1);
+                setDialog(null);
+                notify(doneText);
+            },
+            onError: (errors) => {
+                setDialog(null);
+                const first = errors && Object.values(errors)[0];
+                notify(first ? String(first) : "Could not save. Please check your internet and try again.", "error");
+            },
+            onFinish: () => setBusy(false),
+        });
     };
 
-    const startAction = (type) => {
-        setMenu(false);
-        if (type !== "unpublish") {
-            setSubmitted(true);
-            if (totalErrors) { setToast({ tone: "error", text: `Fix ${totalErrors} field${totalErrors === 1 ? "" : "s"} before publishing.` }); jumpToFirstError(); return; }
+    const saveDraft = () => submit(ENDPOINTS.save, "put", { content }, "Draft saved. Visitors still see the published version.");
+
+    const publish = () => setDialog({ type: "publish" });
+    const confirmPublish = () => submit(ENDPOINTS.publish, "post", { content }, "Published! Your changes are live.");
+
+    const unpublish = () => {
+        if (!window.confirm("Hide the Services page from visitors?")) return;
+        submit(ENDPOINTS.unpublish, "post", {}, "The page is no longer public.");
+    };
+
+    const schedule = () => {
+        if (!scheduleAt) return notify("Pick a date and time first.", "warn");
+        return submit(ENDPOINTS.schedule, "post", { content, at: scheduleAt.replace("T", " ") }, "Scheduled.");
+    };
+
+    const discard = () => {
+        try {
+            setContent(JSON.parse(saved));
+            notify("Changes discarded.", "warn");
+        } catch (e) {
+            /* ignore */
         }
-        if (type === "schedule") setScheduleAt("");
-        setDialog({ type });
     };
 
-    const confirmAction = () => {
-        const type = dialog.type;
-        if (type === "schedule" && (!scheduleAt || new Date(scheduleAt).getTime() <= Date.now())) { setToast({ tone: "error", text: "Choose a date and time in the future." }); return; }
-        setBusy(true); busyRef.current = true;
-        const at = type === "schedule" ? new Date(scheduleAt).toISOString() : null;
-
-        const done = () => {
-            const now = new Date().toISOString();
-            setSaved(clone(form));
-            setMeta((m) => ({
-                ...m,
-                status: type === "unpublish" ? "draft" : type === "schedule" ? "scheduled" : "published",
-                publishedAt: type === "publish" ? now : m.publishedAt,
-                scheduledAt: type === "schedule" ? at : null,
-                hasUnpublishedChanges: false,
-                updatedBy: "You",
-                updatedAt: now,
-            }));
-            if (!live) addHistory(type === "unpublish" ? "UNPUBLISH" : "PUBLISH", "Services page", type === "unpublish" ? [] : diffs());
-            setDialog(null);
-            setSubmitted(false);
-            setReloadKey((k) => k + 1);
-            setToast({ tone: "ok", text: type === "publish" ? "Published. Visitors now see these changes." : type === "schedule" ? `Scheduled for ${formatDate(at)}.` : "Unpublished. The Services page is no longer public." });
-            finishBusy();
-        };
-        const fail = () => { finishBusy(); setDialog(null); setToast({ tone: "error", text: "Something went wrong. Nothing was changed." }); };
-
-        if (live) {
-            const target = type === "publish" ? ENDPOINTS.publish : type === "schedule" ? ENDPOINTS.schedule : ENDPOINTS.unpublish;
-            router.post(target, type === "unpublish" ? {} : { content: form, at }, { preserveScroll: true, onSuccess: done, onError: fail });
-        } else setTimeout(done, 400);
-    };
-
-    const confirmDelete = () => {
-        dialog.onConfirm();
-        if (!live) addHistory("DELETE", `Service: ${dialog.what}`, [{ field: "Moved to Trash", from: dialog.what, to: "(deleted)" }]);
-        setDialog(null);
-        setToast({ tone: "ok", text: `“${dialog.what}” moved to Trash. It leaves the page when you publish.` });
-    };
-
-    const uploadMedia = (file) => {
-        const type = file.type.startsWith("video") ? "video" : file.type.startsWith("image") ? "image" : "document";
-        const local = { id: Date.now(), name: file.name, type, alt: "", size: `${(file.size / 1048576).toFixed(1)} MB`, url: type === "image" ? URL.createObjectURL(file) : null };
-        if (live) {
-            router.post(ENDPOINTS.upload, { file }, { forceFormData: true, preserveScroll: true, onSuccess: () => setToast({ tone: "ok", text: `${file.name} uploaded.` }), onError: () => setToast({ tone: "error", text: "The file could not be uploaded." }) });
-        } else {
-            setMediaList((m) => [local, ...m]);
-            setToast({ tone: "ok", text: `${file.name} added (sample data, not stored).` });
-        }
-    };
-
-    /* Ctrl / Cmd + S saves the draft */
+    /* Ctrl/Cmd + S saves */
+    const saveRef = useRef(saveDraft);
+    saveRef.current = saveDraft;
     useEffect(() => {
-        const onKey = (e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") { e.preventDefault(); saveDraft(); } };
+        const onKey = (e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+                e.preventDefault();
+                saveRef.current();
+            }
+            if (e.key === "Escape") setDialog(null);
+        };
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
-    });
+    }, []);
 
-    const ctx = { form, edit, errors, media, askDelete, pickMedia, openService };
+    /* warn before leaving with unsaved work */
+    useEffect(() => {
+        const onLeave = (e) => {
+            if (!dirty) return;
+            e.preventDefault();
+            e.returnValue = "";
+        };
+        window.addEventListener("beforeunload", onLeave);
+        return () => window.removeEventListener("beforeunload", onLeave);
+    }, [dirty]);
 
-    const statusTone = meta.status === "published" ? "ok" : meta.status === "scheduled" ? "warn" : "off";
-    const statusText = meta.status === "published" ? "Published" : meta.status === "scheduled" ? `Scheduled · ${formatDate(meta.scheduledAt)}` : "Draft";
-    const contentErrors = errorCountFor("page") + errorCountFor("items");
+    const ctx = useMemo(
+        () => ({ update, notify, focus, blur, setOpenSvc, uploadMedia, media: catalog.media || [] }),
+        [update, notify, focus, blur, uploadMedia, catalog.media]
+    );
+
+    const stepIndex = STEPS.findIndex((s) => s.id === step);
+    const cur = STEPS[stepIndex];
+    const prev = STEPS[stepIndex - 1];
+    const next = STEPS[stepIndex + 1];
+    const status = meta.status || "draft";
 
     return (
         <Ctx.Provider value={ctx}>
-            <div className="ps">
+            <Head title="PSB Admin — Services" />
+
+            <main className="ps">
+                {/* ---------------- heading ---------------- */}
                 <div className="ps-heading">
                     <div>
-                        <h1>Services</h1>
-                        <p>Manage the service offerings that explain how the programme supports participants: list, detail and order.</p>
+                        <h1>Services page</h1>
+                        <p>Edit the public Services page. Click any box and the real page shows you where it is.</p>
                         <div className="ps-status">
-                            <span className={`ps-pill is-${statusTone}`}>{statusText}</span>
-                            {unpublished && meta.status !== "draft" && <span className="ps-pill is-warn">{dirty ? "Unsaved changes" : "Changes not published yet"}</span>}
-                            <span className="ps-pill is-info">{publishedCount} of {form.items.length} shown</span>
-                            {meta.updatedAt && <small>Last edited {timeAgo(meta.updatedAt)} by {meta.updatedBy}</small>}
+                            <span className={`ps-pill ps-pill--${status}`}>
+                                {status === "published" ? "Live on the website" : status === "scheduled" ? "Scheduled" : "Draft only"}
+                            </span>
+                            {dirty && <span className="ps-pill ps-pill--warn">Unsaved changes</span>}
+                            {meta.updatedAt && <small>Last edited {meta.updatedAt}</small>}
                         </div>
                     </div>
 
                     <div className="ps-actions">
-                        <button type="button" className={`ps-btn-outline ${showPreview ? "is-on" : ""}`} onClick={() => setShowPreview((v) => !v)} aria-pressed={showPreview}><Icon name="panel" size={16} /> {showPreview ? "Hide preview" : "Show preview"}</button>
-                        <button type="button" className="ps-btn-outline" onClick={saveDraft} disabled={!dirty || busy}><Icon name="save" size={16} /> {busy && !dialog ? "Saving..." : "Save draft"}</button>
-                        <button type="button" className="ps-btn-yellow" onClick={() => startAction("publish")} disabled={busy || (!unpublished && meta.status === "published")}><Icon name="upload" size={16} /> Publish</button>
-                        <div className="ps-more" ref={menuRef}>
-                            <button type="button" className="ps-iconbtn is-round" aria-label="More publishing options" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu((v) => !v)}><Icon name="more" size={18} /></button>
-                            {menu && (
-                                <div className="ps-menu" role="menu">
-                                    <button type="button" role="menuitem" onClick={() => startAction("schedule")}><Icon name="clock" size={16} /> Schedule publication</button>
-                                    <button type="button" role="menuitem" disabled={meta.status === "draft"} onClick={() => startAction("unpublish")}><Icon name="unlink" size={16} /> Unpublish page</button>
-                                    <a role="menuitem" href={liveUrl} target="_blank" rel="noreferrer"><Icon name="external" size={16} /> Open live page</a>
-                                </div>
-                            )}
-                        </div>
+                        <Button onClick={saveDraft} disabled={busy || !dirty}>
+                            <Icon name="save" /> {busy && !dialog ? "Saving…" : "Save draft"}
+                        </Button>
+                        <Button variant="dark" onClick={publish} disabled={busy}>
+                            <span className="ps-btn__icon"><Icon name="upload" /></span> Publish to website
+                        </Button>
+                        <details className="ps-more">
+                            <summary className="ps-btn ps-btn--outline">More</summary>
+                            <div className="ps-more__panel">
+                                <label className="ps-more__row">
+                                    <span>Publish later</span>
+                                    <input type="datetime-local" value={scheduleAt} onChange={(e) => setScheduleAt(e.target.value)} />
+                                </label>
+                                <Button className="ps-btn--sm" onClick={schedule} disabled={busy}>Schedule</Button>
+                                <hr />
+                                <Button variant="danger" className="ps-btn--sm" onClick={unpublish} disabled={busy}>Hide page from visitors</Button>
+                            </div>
+                        </details>
                     </div>
                 </div>
 
-                {!live && (
-                    <p className="ps-note"><Icon name="alert" size={16} /><span>Sample data. Every control works, but nothing is stored until your controller sends the <b>services</b> prop.</span></p>
-                )}
-
-                <div className="ps-tabs" role="tablist" aria-label="Services editor">
-                    {[["content", "Content"], ["seo", "Page settings"], ["history", "History"]].map(([key, label]) => (
-                        <button key={key} type="button" role="tab" aria-selected={tab === key} className={tab === key ? "is-active" : ""} onClick={() => setTab(key)}>
-                            {label}
-                            {key === "content" && contentErrors > 0 && <span className="ps-badge-error">{contentErrors}</span>}
-                            {key === "seo" && errorCountFor("seo") > 0 && <span className="ps-badge-error">{errorCountFor("seo")}</span>}
-                            {key === "history" && <span className="ps-badge">{history.length}</span>}
+                {/* ---------------- steps ---------------- */}
+                <nav className="ps-tabs" role="tablist" aria-label="Page parts">
+                    {STEPS.map((s) => (
+                        <button
+                            key={s.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={step === s.id}
+                            className={step === s.id ? "is-active" : ""}
+                            onClick={() => { setStep(s.id); setPane("edit"); }}
+                        >
+                            <span className="ps-tabno">{s.n}</span>
+                            {s.title}
                         </button>
                     ))}
+                </nav>
+
+                {tip && (
+                    <div className="ps-guide" role="note">
+                        <ol>
+                            <li><b>1</b> Pick a step above</li>
+                            <li><b>2</b> Click a box on the left</li>
+                            <li><b>3</b> The real page jumps to it and lights it up</li>
+                            <li><b>4</b> Type, then Save draft and Publish</li>
+                        </ol>
+                        <button
+                            type="button"
+                            className="ps-iconbtn"
+                            aria-label="Hide this guide"
+                            onClick={() => {
+                                setTip(false);
+                                try { localStorage.setItem("psb-services-tip-v2", "off"); } catch (e) { /* ignore */ }
+                            }}
+                        >
+                            <Icon name="close" size={14} />
+                        </button>
+                    </div>
+                )}
+
+                <div className="ps-pane-switch" role="group" aria-label="Show">
+                    <button type="button" className={pane === "edit" ? "is-on" : ""} onClick={() => setPane("edit")}>Edit</button>
+                    <button type="button" className={pane === "preview" ? "is-on" : ""} onClick={() => setPane("preview")}><Icon name="eye" size={15} /> Preview</button>
                 </div>
 
-                {tab === "content" && (
-                    <div className={`ps-split ${showPreview ? "has-preview" : ""}`}>
-                        <div className="ps-editor"><ServicesEditor /></div>
-                        {showPreview && (
-                            <LivePanel form={form} media={media} liveUrl={liveUrl} reloadKey={reloadKey} onReload={() => setReloadKey((k) => k + 1)} onClose={() => setShowPreview(false)} status={meta.status} onEdit={editById} />
+                {/* ---------------- editor + live site ---------------- */}
+                <div className="ps-main" data-pane={pane}>
+                    <div className="ps-editor" ref={editorRef}>
+                        <section className="ps-card">
+                            <header className="ps-card__head">
+                                <div>
+                                    <span className="ps-card__no">Step {cur.n} of {STEPS.length}</span>
+                                    <h2>{cur.title}</h2>
+                                    <p>{cur.blurb}</p>
+                                </div>
+                            </header>
+
+                            <p className="ps-tip"><Icon name="info" /><span>Click any box. The real page on the right scrolls to that spot and lights it up. You can also click anything on the page to edit it.</span></p>
+
+                            {step === "hero" && <HeroEditor content={content} />}
+                            {step === "intro" && <IntroEditor content={content} />}
+                            {step === "services" && <ServicesEditor content={content} openSvc={openSvc} />}
+                            {step === "apply" && <ApplyEditor content={content} />}
+                            {step === "settings" && <SettingsEditor content={content} history={history} />}
+
+                            <div className="ps-foot">
+                                {prev ? (
+                                    <Button className="ps-btn--sm" onClick={() => setStep(prev.id)}>← Back: {prev.title}</Button>
+                                ) : <span />}
+                                <span>Step {cur.n} of {STEPS.length}</span>
+                                {next ? (
+                                    <Button variant="dark" className="ps-btn--sm" onClick={() => setStep(next.id)}>Next: {next.title} →</Button>
+                                ) : (
+                                    <Button variant="dark" className="ps-btn--sm" onClick={publish} disabled={busy}>Publish page</Button>
+                                )}
+                            </div>
+                        </section>
+
+                        {dirty && (
+                            <div className="ps-savebar" role="region" aria-label="Unsaved changes">
+                                <span className="ps-savebar__text"><i /> You have changes that are not saved</span>
+                                <div>
+                                    <button type="button" className="ps-btn-ghost" onClick={discard} disabled={busy}>Discard</button>
+                                    <button type="button" className="ps-btn-yellow" onClick={saveDraft} disabled={busy}>{busy ? "Saving…" : "Save draft"}</button>
+                                </div>
+                            </div>
                         )}
                     </div>
-                )}
-                {tab === "seo" && <SeoPanel meta={meta} />}
-                {tab === "history" && <HistoryPanel history={history} />}
 
-                {dirty && (
-                    <div className="ps-savebar" role="region" aria-label="Unsaved changes">
-                        <span className="ps-savebar-text"><i /> {changedLabels.length} part{changedLabels.length === 1 ? "" : "s"} edited, not saved</span>
-                        <div>
-                            <button type="button" className="ps-btn-ghost" onClick={() => { setForm(clone(saved)); setSubmitted(false); setToast({ tone: "info", text: "Changes discarded." }); }} disabled={busy}>Discard</button>
-                            <button type="button" className="ps-btn-yellow" onClick={saveDraft} disabled={busy}>{busy ? "Saving..." : "Save draft"}</button>
-                        </div>
-                    </div>
-                )}
+                    <LivePreview
+                        content={content}
+                        src={liveUrl}
+                        focusReq={focusReq}
+                        reloadKey={reloadKey}
+                        dirty={dirty}
+                        onJump={jump}
+                        onRefresh={() => setReloadKey((k) => k + 1)}
+                    />
+                </div>
 
-                {/* dialogs */}
-                {dialog?.type === "delete" && (
-                    <div className="ps-overlay" onMouseDown={(e) => e.target === e.currentTarget && setDialog(null)}>
-                        <div className="ps-dialog ps-small" role="alertdialog" aria-modal="true" aria-labelledby="ps-del-title">
-                            <span className="ps-dialog-icon is-danger"><Icon name="trash" size={22} /></span>
-                            <h2 id="ps-del-title">Delete “{dialog.what}”?</h2>
-                            <p>It moves to Content Trash, where only the Super Admin can restore or purge it. It disappears from the page when you publish.</p>
-                            <div className="ps-dialog-actions">
-                                <button type="button" className="ps-btn-outline" onClick={() => setDialog(null)} autoFocus>Keep it</button>
-                                <button type="button" className="ps-btn-danger" onClick={confirmDelete}><Icon name="trash" size={15} /> Move to Trash</button>
-                            </div>
-                        </div>
-                    </div>
-                )}
-
-                {["publish", "schedule", "unpublish"].includes(dialog?.type) && (
+                {/* ---------------- publish dialog ---------------- */}
+                {dialog?.type === "publish" && (
                     <div className="ps-overlay" onMouseDown={(e) => e.target === e.currentTarget && !busy && setDialog(null)}>
-                        <div className="ps-dialog ps-small" role="alertdialog" aria-modal="true" aria-labelledby="ps-act-title">
-                            <span className={`ps-dialog-icon ${dialog.type === "unpublish" ? "is-danger" : ""}`}><Icon name={dialog.type === "schedule" ? "clock" : dialog.type === "unpublish" ? "unlink" : "upload"} size={22} /></span>
-                            <h2 id="ps-act-title">{dialog.type === "publish" ? "Publish the Services page?" : dialog.type === "schedule" ? "Schedule publication" : "Unpublish the Services page?"}</h2>
-                            {dialog.type === "unpublish" ? (
-                                <p>Visitors will no longer see the Services page until you publish it again. Nothing is deleted.</p>
-                            ) : (
-                                <>
-                                    <p>{dialog.type === "publish" ? "Visitors will see your changes straight away." : "Your changes go live automatically at the time you choose."}</p>
-                                    {changedLabels.length > 0 ? (
-                                        <ul className="ps-dialog-list">{changedLabels.map((l) => <li key={l}><Icon name="check" size={14} /> {l}</li>)}</ul>
-                                    ) : (
-                                        <p className="ps-hint">No new edits. This publishes the last saved draft.</p>
-                                    )}
-                                </>
-                            )}
-                            {dialog.type === "schedule" && (
-                                <label className="ps-field">
-                                    <span className="ps-field-top"><span className="ps-label">Publish on</span></span>
-                                    <input type="datetime-local" className="ps-input" value={scheduleAt} min={new Date(Date.now() - new Date().getTimezoneOffset() * MIN).toISOString().slice(0, 16)} onChange={(e) => setScheduleAt(e.target.value)} />
-                                </label>
-                            )}
-                            <div className="ps-dialog-actions">
-                                <button type="button" className="ps-btn-outline" onClick={() => setDialog(null)} disabled={busy}>Cancel</button>
-                                <button type="button" className={dialog.type === "unpublish" ? "ps-btn-danger" : "ps-btn-yellow"} onClick={confirmAction} disabled={busy}>
-                                    {busy ? "Working..." : dialog.type === "publish" ? "Publish now" : dialog.type === "schedule" ? "Schedule" : "Unpublish"}
-                                </button>
+                        <div className="ps-dialog" role="alertdialog" aria-modal="true" aria-labelledby="ps-pub-title">
+                            <span className="ps-dialog__icon"><Icon name="upload" size={22} /></span>
+                            <h2 id="ps-pub-title">Publish the Services page?</h2>
+                            <p>Visitors will see your changes on the website straight away.</p>
+                            <ul className="ps-dialog__list">
+                                <li><Icon name="check" size={14} /> {content.services.length} services</li>
+                                <li><Icon name="check" size={14} /> {content.services.reduce((n, s) => n + s.activities.length, 0)} activities</li>
+                            </ul>
+                            <div className="ps-dialog__actions">
+                                <button type="button" className="ps-btn ps-btn--outline" onClick={() => setDialog(null)} disabled={busy} autoFocus>Not yet</button>
+                                <button type="button" className="ps-btn ps-btn--dark" onClick={confirmPublish} disabled={busy}>{busy ? "Working…" : "Publish now"}</button>
                             </div>
                         </div>
                     </div>
                 )}
-
-                {drawer && <ServiceDrawer key={drawer.item.id} state={drawer} onClose={() => setDrawer(null)} onSave={saveService} />}
-                {picker && <MediaPicker state={picker} media={media} onClose={() => setPicker(null)} onUpload={uploadMedia} />}
 
                 {toast && (
-                    <div className={`ps-toast is-${toast.tone}`} role="status">
-                        <Icon name={toast.tone === "error" ? "alert" : "check"} size={16} />
+                    <div className={`ps-toast ps-toast--${toast.kind}`} role="status" key={toast.id}>
+                        <Icon name={toast.kind === "ok" ? "check" : "alert"} />
                         <span>{toast.text}</span>
                         <button type="button" aria-label="Dismiss" onClick={() => setToast(null)}><Icon name="close" size={14} /></button>
                     </div>
                 )}
-            </div>
+            </main>
         </Ctx.Provider>
     );
 }

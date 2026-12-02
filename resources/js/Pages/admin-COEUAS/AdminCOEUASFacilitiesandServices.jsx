@@ -1,564 +1,909 @@
-import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { router, usePage } from "@inertiajs/react";
+import {
+    facilitiesContent as DEFAULT_CONTENT,
+    imgUrl,
+    normalizeContent,
+} from "../../data/COEUAS-data/facilitiesContent";
 import "../../../css/admin-COEUAS-css/admin-facilities-services.css";
 
-/* ====================================================================
-   COE-UAS ADMIN → FACILITIES AND SERVICES EDITOR   /admin/coeuas/facilities-services/*
+/* ------------------------------------------------------------------
+   Admin editor for the Facilities & Services page.
 
-   Site map 1.3 (COE-UAS workspace → "Facilities and Services"), one editor for four modules:
-     1  Facilities and equipment              → facilities                     (/facilities-services/facilities)
-     2  Engineering and technical services    → technical_services             (/facilities-services/services)
-     3  Industry solutions and case studies   → industry_solutions             (/facilities-services/solutions)
-     4  Training courses and calendar         → training_courses + training_sessions (/facilities-services/training)
-   Use case 2.3: "Manage Facilities and Equipment", "Manage Technical Services",
-   "Manage Industry Solutions and Case Studies", "Manage Training Courses and Calendar".
-   Common screens: list with search / filter / sort, create / edit, preview, publish / unpublish,
-   delete to Trash, History tab (audit_logs). Public page: FACILITIES AND SERVICES (incl. training calendar).
+   LEFT   simple forms (click a block, type, done)
+   RIGHT  live draft preview that updates while you type.
+          Click anything in the preview to jump to its form.
 
-   ADDITIONS TO THE ERD (the page needs them for "draft, preview and publish"):
-     facilities, technical_services, industry_solutions get `is_published` BOOLEAN.
-     training_courses already has status ENUM(draft,published), so it needs nothing.
-     facilities.status (VARCHAR 40) is used here as the operating status: operational | under_development | maintenance.
+   Everything lives in this file + admin-facilities-services.css.
+   The content shape is the one in facilitiesContent.js.
+   Every class starts with "afs-" so nothing leaks into other pages.
+------------------------------------------------------------------- */
 
-   SAMPLE DATA: works today (changes stay on screen only). Return an Inertia prop named
-   `facilitiesServices` and it switches to LIVE mode:
+const SAVE_URL = "/admin/coeuas/facilities-content";
+const LIVE_URL = "/coeuas/facilities";
+const DRAFT_KEY = "coeuas-facilities-draft-v1";
+const GUIDE_KEY = "coeuas-facilities-guide-hidden";
 
-   Inertia::render('admin-COEUAS/AdminCOEUASFacilitiesandServices', [
-       'view' => 'facilities',   // optional: facilities | services | solutions | training
-       'facilitiesServices' => [
-           'data'    => ['facilities' => [], 'services' => [], 'solutions' => [], 'courses' => []], // same shape as `sampleData`
-           'catalog' => ['media' => [...]],
-           'history' => [...],    // audit_logs rows
-           'previewUrl' => 'https://...',
-       ],
-   ]);
+/* ----------------------------- plain-English labels ----------------------------- */
 
-   Send the same prop for all four sidebar routes. Save sends only the collections that changed:
-   PUT /admin/coeuas/facilities-services  { facilities?, services?, solutions?, courses? }
-   courses carry their `sessions` array (training_sessions rows).
-   The controller must write audit_logs and soft-delete (deleted_at) removed records.
-==================================================================== */
-
-const BASE = "/admin/coeuas"; // keep in sync with coeuasRoutes.js
-const ENDPOINTS = { save: `${BASE}/facilities-services`, upload: `${BASE}/media/upload` };
-const PAGE = 8;
-const MIN = 60 * 1000;
-const NOW = Date.now();
-const minsAgo = (m) => new Date(NOW - m * MIN).toISOString();
-let counter = 0;
-const uid = () => `n${Date.now().toString(36)}${(counter += 1)}`;
-
-/* enums from the ERD */
-const FACILITY_TYPES = [
-    { value: "lab", label: "Laboratory" }, { value: "workshop", label: "Workshop" }, { value: "aircraft_platform", label: "Aircraft platform" },
-    { value: "test_site", label: "Test site" }, { value: "development_project", label: "Development project" },
+const LAYOUTS = [
+    { value: "cards", name: "Photo cards", item: "card", desc: "A grid of cards, each with a photo, title and text. Good for rooms, equipment and places." },
+    { value: "programme", name: "Featured project", item: "part", desc: "One big highlight with key facts, a photo and a checklist of its parts." },
+    { value: "steps", name: "Numbered steps", item: "step", desc: "A process shown one step after another (1, 2, 3 ...)." },
+    { value: "tiles", name: "Small tiles", item: "tile", desc: "Short boxes. Each tile can link to another page." },
+    { value: "list", name: "Simple list", item: "row", desc: "A title on the left and a list of rows on the right." },
+    { value: "cta", name: "Contact block", item: "link", desc: "A big \"get in touch\" block with buttons. Usually the last section." },
 ];
-const FACILITY_STATUS = [{ value: "operational", label: "Operational" }, { value: "under_development", label: "Under development" }, { value: "maintenance", label: "Maintenance" }];
-const SECTORS = [
-    { value: "survey", label: "Survey and mapping" }, { value: "stockpile", label: "Stockpile measurement" }, { value: "heritage", label: "Heritage" },
-    { value: "security", label: "Security" }, { value: "cargo", label: "Cargo" }, { value: "agriculture", label: "Agriculture" }, { value: "ai_vision", label: "AI vision" },
-];
-const COURSE_TYPES = [{ value: "drone", label: "Drone training" }, { value: "industry_agency", label: "Industry and agency" }, { value: "outreach", label: "Outreach" }];
-const REG_STATUS = [{ value: "open", label: "Open" }, { value: "full", label: "Full" }, { value: "closed", label: "Closed" }];
+const LAYOUT = Object.fromEntries(LAYOUTS.map((l) => [l.value, l]));
 
-/* One config per module. The list, cards, filters, validation and preview all read from it. */
-const MODULES = {
-    facilities: {
-        key: "facilities", route: "facilities", tab: "Facilities", title: "Facilities and equipment", text: "Labs, workshops, aircraft platforms and test sites shown on the Facilities page.",
-        noun: "facility", add: "Add facility", nameKey: "name", typeKey: "typeKey", typeField: "facilityType", mediaKey: "coverId", mediaLabel: "Cover image",
-        typeOpts: () => FACILITY_TYPES, allTypes: "All types",
-        sub: (x) => labelOf(FACILITY_TYPES, x.facilityType),
-        blank: () => ({ id: uid(), coverId: null, name: "", slug: "", facilityType: "lab", description: "", specifications: "", status: "operational", isPublished: false }),
-        fields: [
-            { k: "name", label: "Name" }, { k: "slug", label: "Web address (slug)", hint: (x) => `/facilities/${x.slug || "…"}` },
-            { k: "facilityType", label: "Type", opts: FACILITY_TYPES }, { k: "status", label: "Operating status", opts: FACILITY_STATUS },
-            { k: "description", label: "Description", rows: 4, wide: true }, { k: "specifications", label: "Specifications and equipment", rows: 5, wide: true, hint: "One item per line" },
-        ],
-    },
-    services: {
-        key: "services", route: "services", tab: "Technical services", title: "Engineering and technical services", text: "Services the centre offers to industry and agencies.",
-        noun: "service", add: "Add service", nameKey: "title", typeField: "category", mediaKey: "iconId", mediaLabel: "Icon",
-        typeOpts: (d) => [...new Set(d.services.map((s) => s.category).filter(Boolean))].map((c) => ({ value: c, label: c })), allTypes: "All categories",
-        sub: (x) => x.category || "No category",
-        blank: () => ({ id: uid(), iconId: null, category: "", title: "", description: "", isPublished: false }),
-        fields: [
-            { k: "title", label: "Service title" }, { k: "category", label: "Category", hint: () => "Groups the services on the public page, for example Mapping and survey" },
-            { k: "description", label: "Description", rows: 5, wide: true },
-        ],
-    },
-    solutions: {
-        key: "solutions", route: "solutions", tab: "Industry solutions", title: "Industry solutions and case studies", text: "Solutions by sector, each with a case study.",
-        noun: "solution", add: "Add solution", nameKey: "title", typeField: "sector", mediaKey: "coverId", mediaLabel: "Cover image",
-        typeOpts: () => SECTORS, allTypes: "All sectors",
-        sub: (x) => labelOf(SECTORS, x.sector),
-        blank: () => ({ id: uid(), coverId: null, sector: "survey", title: "", summary: "", caseStudyBody: "", isPublished: false }),
-        fields: [
-            { k: "title", label: "Title" }, { k: "sector", label: "Sector", opts: SECTORS },
-            { k: "summary", label: "Summary", rows: 3, wide: true, hint: () => "Shown on the solution card" }, { k: "caseStudyBody", label: "Case study", rows: 8, wide: true },
-        ],
-    },
-    courses: {
-        key: "courses", route: "training", tab: "Courses", title: "Training courses and calendar", text: "Courses and the dated sessions that make up the training calendar.",
-        noun: "course", add: "Add course", nameKey: "title", typeField: "courseType", mediaKey: "coverId", mediaLabel: "Cover image",
-        typeOpts: () => COURSE_TYPES, allTypes: "All course types",
-        sub: (x) => `${labelOf(COURSE_TYPES, x.courseType)}${x.duration ? ` · ${x.duration}` : ""}`,
-        blank: () => ({ id: uid(), coverId: null, courseType: "drone", title: "", description: "", duration: "", status: "draft", sessions: [] }),
-        fields: [
-            { k: "title", label: "Course title" }, { k: "courseType", label: "Course type", opts: COURSE_TYPES },
-            { k: "duration", label: "Duration", hint: () => "For example 5 days" }, { k: "description", label: "Description", rows: 4, wide: true },
-        ],
-    },
+const TONES = [
+    { value: "light", name: "Light", color: "#f4f8fc" },
+    { value: "dark", name: "Dark", color: "#071426" },
+    { value: "navy", name: "Navy", color: "#0f2c52" },
+    { value: "blue", name: "Soft blue", color: "#dcefff" },
+];
+
+const DEVICES = {
+    desktop: { name: "Computer", w: 1180 },
+    tablet: { name: "Tablet", w: 820 },
+    phone: { name: "Phone", w: 390 },
 };
-const VIEWS = Object.values(MODULES).map((m) => ({ key: m.route, mod: m.key, route: m.route, title: m.title, text: m.text }));
-const KEY_LABEL = { facilities: "Facilities", services: "Technical services", solutions: "Industry solutions", courses: "Training courses" };
-const DATA_KEYS = Object.keys(KEY_LABEL);
 
-/* ------------------------------ sample data ------------------------------ */
-
-const sampleData = {
-    facilities: [
-        { id: 1, coverId: null, name: "UAS Flight Test Range", slug: "uas-flight-test-range", facilityType: "test_site", description: "A controlled outdoor range for flight trials, with a ground control station and safety perimeter.", specifications: "300 m runway\nGround control station\nWeather station", status: "operational", isPublished: true },
-        { id: 2, coverId: null, name: "Composite Structures Lab", slug: "composite-structures-lab", facilityType: "lab", description: "Layup, curing and testing of lightweight airframe parts.", specifications: "Autoclave\nTensile test rig", status: "operational", isPublished: true },
-        { id: 3, coverId: null, name: "Hybrid VTOL Prototype", slug: "hybrid-vtol-prototype", facilityType: "development_project", description: "", specifications: "", status: "under_development", isPublished: false },
-    ],
-    services: [
-        { id: 1, iconId: null, category: "Mapping and survey", title: "Aerial survey and photogrammetry", description: "Orthomosaics, terrain models and volume measurement from UAS imagery.", isPublished: true },
-        { id: 2, iconId: null, category: "Engineering", title: "Airframe design and testing", description: "Structural design, simulation and flight-readiness testing.", isPublished: true },
-        { id: 3, iconId: null, category: "Engineering", title: "Payload integration", description: "", isPublished: false },
-    ],
-    solutions: [
-        { id: 1, coverId: null, sector: "survey", title: "Quarry stockpile volumes in one flight", summary: "Replacing weeks of ground survey with a single drone mission.", caseStudyBody: "The client needed monthly volume reports for twelve stockpiles.\n\nWe flew one mission per month and delivered the report within two days.", isPublished: true },
-        { id: 2, coverId: null, sector: "agriculture", title: "Crop health mapping for plantations", summary: "Multispectral maps that show where to treat first.", caseStudyBody: "", isPublished: true },
-        { id: 3, coverId: null, sector: "heritage", title: "3D record of a heritage site", summary: "", caseStudyBody: "", isPublished: false },
-    ],
-    courses: [
-        { id: 1, coverId: null, courseType: "drone", title: "Remote pilot certificate course", description: "Theory and flight practice for a first drone pilot certificate.", duration: "5 days", status: "published",
-          sessions: [{ id: 1, startDate: "2026-12-07", endDate: "2026-12-11", venue: "COE-UAS training hall", seats: 20, registrationStatus: "open" }, { id: 2, startDate: "2026-03-02", endDate: "2026-03-06", venue: "COE-UAS training hall", seats: 20, registrationStatus: "closed" }] },
-        { id: 2, coverId: null, courseType: "industry_agency", title: "Drone mapping for agencies", description: "", duration: "2 days", status: "draft", sessions: [] },
-    ],
-};
-const sampleCatalog = { media: [{ id: 1, name: "test-range.jpg", type: "image", alt: "Flight test range", size: "1.1 MB", url: null }, { id: 2, name: "composite-lab.jpg", type: "image", alt: "Composite lab", size: "0.9 MB", url: null }, { id: 3, name: "service-icon.png", type: "image", alt: "Icon", size: "0.1 MB", url: null }] };
-const sampleHistory = [
-    { id: 2, user: "Aisyah Rahman", action: "UPDATE", label: "Training courses", at: minsAgo(60 * 6), changes: [{ field: "Training courses", from: "Previous version", to: "Updated" }] },
-    { id: 1, user: "Hafiz Roslan", action: "CREATE", label: "Facilities", at: minsAgo(60 * 24 * 5), changes: [] },
-];
-
-/* ------------------------------- helpers -------------------------------- */
+/* ----------------------------- small helpers ----------------------------- */
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
-const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const slugify = (s = "") => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-const labelOf = (list, value) => list.find((o) => o.value === value)?.label || value || "";
-const idEq = (a, b) => String(a) === String(b);
-const lines = (t) => String(t || "").split("\n").map((s) => s.trim()).filter(Boolean);
-const isPub = (m, x) => (m.key === "courses" ? x.status === "published" : x.isPublished);
-const setPub = (m, x, v) => { if (m.key === "courses") x.status = v ? "published" : "draft"; else x.isPublished = v; };
-const modOfError = (k) => k.split(".")[0];
-const fmtDate = (iso) => { if (!iso) return ""; const d = new Date(`${iso}T00:00:00`); return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }); };
-const todayIso = () => new Date().toISOString().slice(0, 10);
+const pad = (n) => String(n + 1).padStart(2, "0");
+const slug = (s) => String(s || "").toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+const newId = () => `item-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-function timeAgo(iso) {
-    const mins = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / MIN));
-    if (mins < 1) return "just now";
-    if (mins < 60) return `${mins} min ago`;
-    const hrs = Math.round(mins / 60);
-    if (hrs < 24) return `${hrs} hr ago`;
-    const days = Math.round(hrs / 24);
-    return `${days} day${days === 1 ? "" : "s"} ago`;
+function uniqueSectionId(base, sections) {
+    const taken = new Set(sections.map((s) => s.id));
+    let id = base;
+    let n = 2;
+    while (taken.has(id)) id = `${base}-${n++}`;
+    return id;
 }
 
-/* ------------------------------ validation ------------------------------- */
-/* Drafts only need a name. Published records must be complete. */
+function moveIn(list, index, dir) {
+    const next = [...list];
+    const to = index + dir;
+    if (to < 0 || to >= next.length) return next;
+    [next[index], next[to]] = [next[to], next[index]];
+    return next;
+}
 
-function validate(d) {
-    const e = {};
-    const need = (key, value, msg) => { if (!String(value ?? "").trim()) e[key] = msg; };
-    const slugs = new Set();
-    d.facilities.forEach((f) => {
-        const k = (x) => `facilities.${f.id}.${x}`;
-        need(k("name"), f.name, "Write the facility name.");
-        need(k("slug"), f.slug, "Add a web address.");
-        if (f.slug) { if (slugs.has(f.slug)) e[k("slug")] = "This web address is already used by another facility."; slugs.add(f.slug); }
-        if (f.isPublished) need(k("description"), f.description, "Add a description before publishing.");
+const blankItem = (type) => {
+    const base = { id: newId(), title: "", text: "" };
+    switch (type) {
+        case "cards": return { ...base, anchor: "", tag: "", image: "", specs: [] };
+        case "programme": return { id: base.id, title: "", text: "", anchor: "" };
+        case "steps": return { ...base, anchor: "", points: [] };
+        case "tiles":
+        case "list": return { ...base, anchor: "", href: "", cta: "" };
+        default: return { ...base, href: "" };
+    }
+};
+
+const blankSection = (type, sections) => {
+    const name = LAYOUT[type].name;
+    return {
+        id: uniqueSectionId(slug(name) || "section", sections),
+        type,
+        visible: true,
+        nav: type !== "cta",
+        tone: type === "cta" ? "dark" : "light",
+        label: name,
+        eyebrow: "",
+        title: type === "cta" ? "Have a project in mind?" : "New section",
+        text: "",
+        items: [blankItem(type)],
+        ...(type === "programme" ? { image: "", facts: [], link: null, partsTitle: "" } : {}),
+        ...(type === "cta" ? { footer: "" } : {}),
+    };
+};
+
+/* what we send to the server: no empty buttons, no empty lines */
+function cleanForSave(content) {
+    const out = clone(content);
+    const h = out.hero;
+    h.headline = (h.headline || []).map((l) => l.trim()).filter(Boolean);
+    if (!h.headline.includes(h.highlight)) h.highlight = "";
+    if (!h.primary || !String(h.primary.label || "").trim()) h.primary = null;
+    if (!h.secondary || !String(h.secondary.label || "").trim()) h.secondary = null;
+    if (h.caption && !String(h.caption.place || "").trim() && !String(h.caption.note || "").trim()) h.caption = null;
+    h.stats = (h.stats || [])
+        .filter((s) => String(s.label || "").trim())
+        .map((s) => (s.of
+            ? { label: s.label.trim(), of: s.of, note: s.note || "" }
+            : { label: s.label.trim(), value: Number(s.value) || 0, note: s.note || "" }));
+    out.sections.forEach((s) => {
+        if (s.type === "programme") {
+            const l = s.link;
+            if (!l || (!String(l.label || "").trim() && !String(l.href || "").trim())) s.link = null;
+            s.facts = (s.facts || []).filter((f) => String(f.label || "").trim() || String(f.value || "").trim());
+        }
     });
-    d.services.forEach((s) => {
-        const k = (x) => `services.${s.id}.${x}`;
-        need(k("title"), s.title, "Write the service title.");
-        if (s.isPublished) { need(k("category"), s.category, "Add a category before publishing."); need(k("description"), s.description, "Add a description before publishing."); }
+    return out;
+}
+
+/* returns a list of { text, sec, item } problems; empty list = good to save */
+function validate(content) {
+    const errs = [];
+    const h = content.hero;
+    const lines = (h.headline || []).map((l) => l.trim()).filter(Boolean);
+    if (!lines.length) errs.push({ text: "Top banner: write at least one headline line.", sec: "hero" });
+    if (!String(h.lead || "").trim()) errs.push({ text: "Top banner: write the short intro text.", sec: "hero" });
+    const ids = content.sections.map((s) => s.id);
+    if (h.primary && String(h.primary.label || "").trim() && !ids.includes(h.primary.target)) {
+        errs.push({ text: "Top banner: the first button must scroll to one of your sections.", sec: "hero" });
+    }
+    (h.stats || []).forEach((s) => {
+        if (s.of && !ids.includes(s.of)) errs.push({ text: `Top banner: the number "${s.label || "?"}" counts a section that no longer exists.`, sec: "hero" });
     });
-    d.solutions.forEach((s) => {
-        const k = (x) => `solutions.${s.id}.${x}`;
-        need(k("title"), s.title, "Write the solution title.");
-        if (s.isPublished) need(k("summary"), s.summary, "Add a summary before publishing.");
-    });
-    d.courses.forEach((c) => {
-        const k = (x) => `courses.${c.id}.${x}`;
-        need(k("title"), c.title, "Write the course title.");
-        if (c.status === "published") need(k("description"), c.description, "Add a description before publishing.");
-        c.sessions.forEach((s) => {
-            const sk = (x) => k(`session.${s.id}.${x}`);
-            if (!s.startDate) e[sk("start")] = "Choose the start date.";
-            if (s.startDate && s.endDate && s.endDate < s.startDate) e[sk("end")] = "The end date is before the start date.";
-            if (s.seats !== "" && Number(s.seats) < 0) e[sk("seats")] = "Seats cannot be negative.";
+    content.sections.forEach((s, i) => {
+        const name = s.label || s.title || `Section ${i + 1}`;
+        if (!String(s.title || "").trim()) errs.push({ text: `${name}: the section needs a title.`, sec: s.id });
+        if (s.type === "programme" && s.link) {
+            const a = String(s.link.label || "").trim();
+            const b = String(s.link.href || "").trim();
+            if ((a && !b) || (!a && b)) errs.push({ text: `${name}: the button needs both a label and a link (or leave both empty).`, sec: s.id });
+        }
+        (s.items || []).forEach((it, n) => {
+            if (!String(it.title || "").trim()) errs.push({ text: `${name}: item ${n + 1} needs a title.`, sec: s.id, item: it.id });
+            if (s.type === "cta" && !String(it.href || "").trim()) errs.push({ text: `${name}: "${it.title || `link ${n + 1}`}" needs a link.`, sec: s.id, item: it.id });
         });
     });
-    return e;
+    return errs;
 }
 
-/* -------------------------------- icons ---------------------------------- */
+/* ========================================================================
+   SMALL FORM PIECES
+======================================================================== */
 
-function Icon({ name, size = 18 }) {
-    const p = {
-        plus: <path d="M12 5v14M5 12h14" />,
-        trash: <path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" />,
-        up: <path d="m6 14 6-6 6 6" />,
-        down: <path d="m6 10 6 6 6-6" />,
-        eye: (<><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></>),
-        save: (<><path d="M5 3h11l4 4v14H5z" /><path d="M8 3v6h8M8 21v-7h8v7" /></>),
-        upload: <path d="M12 16V4m0 0-4 4m4-4 4 4M4 20h16" />,
-        alert: (<><path d="M12 3 2 20h20z" /><path d="M12 10v4M12 17h.01" /></>),
-        check: <path d="m5 12 5 5 9-10" />,
-        close: <path d="M18 6 6 18M6 6l12 12" />,
-        image: (<><rect x="3" y="3" width="18" height="18" rx="2" /><circle cx="8.5" cy="8.5" r="1.5" /><path d="m21 15-5-5L5 21" /></>),
-        search: (<><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></>),
-        edit: <path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4" />,
-    }[name];
-    return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{p}</svg>;
-}
+const Chevron = () => <span className="afs-chev" aria-hidden="true" />;
 
-/* ------------------------------ small parts ------------------------------ */
+const PhotoIcon = () => (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="3" y="5" width="18" height="14" rx="2" /><circle cx="9" cy="11" r="2" /><path d="m21 16-5-5-8 8" />
+    </svg>
+);
 
-const Ctx = createContext(null);
-const useCtx = () => useContext(Ctx);
-
-function Field({ label, errorKey, value, onChange, textarea, hint, type = "text", rows = 3, wide, opts }) {
-    const { errors } = useCtx();
-    const errId = useId();
-    const error = errorKey ? errors[errorKey] : null;
-    const cls = `cfs-field ${error ? "has-error" : ""} ${wide ? "is-wide" : ""}`;
-    if (opts) {
-        return (
-            <label className={cls}>
-                <span className="cfs-label">{label}</span>
-                <select className="cfs-input" value={value ?? ""} onChange={(e) => onChange(e.target.value)}>{opts.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
-            </label>
-        );
-    }
-    const Tag = textarea ? "textarea" : "input";
+function Field({ label, help, value, onChange, textarea = false, rows = 3, placeholder, wide = false, invalid = false }) {
     return (
-        <label className={cls}>
-            <span className="cfs-label">{label}</span>
-            <Tag className="cfs-input" type={textarea ? undefined : type} rows={textarea ? rows : undefined} min={type === "number" ? 0 : undefined} value={value ?? ""}
-                aria-invalid={error ? "true" : undefined} aria-describedby={error ? errId : undefined} onChange={(e) => onChange(e.target.value)} />
-            {hint && !error && <em className="cfs-hint">{hint}</em>}
-            {error && <em className="cfs-error" id={errId}><Icon name="alert" size={13} /> {error}</em>}
+        <label className={`afs-field${wide ? " afs-wide" : ""}${invalid ? " is-invalid" : ""}`}>
+            <span className="afs-label">{label}</span>
+            {textarea ? (
+                <textarea rows={rows} value={value ?? ""} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
+            ) : (
+                <input type="text" value={value ?? ""} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
+            )}
+            {invalid ? <small className="afs-err">This cannot be empty.</small> : help && <small>{help}</small>}
         </label>
     );
 }
 
-function Switch({ checked, onChange, label }) {
+/* a text box that only applies its change when you leave it (used for IDs) */
+function CommitField({ label, help, value, onCommit }) {
+    const [v, setV] = useState(value ?? "");
+    useEffect(() => setV(value ?? ""), [value]);
+    const done = () => { if (v !== value) onCommit(v); };
     return (
-        <label className="cfs-switch">
-            <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
-            <i aria-hidden="true" />
-            <span>{label}</span>
+        <label className="afs-field">
+            <span className="afs-label">{label}</span>
+            <input type="text" value={v} onChange={(e) => setV(e.target.value)} onBlur={done} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+            {help && <small>{help}</small>}
         </label>
     );
 }
 
-function Thumb({ mediaId }) {
-    const { media } = useCtx();
-    const m = media.find((x) => idEq(x.id, mediaId));
-    return <span className={`cfs-thumb ${m ? "has-item" : ""}`}>{m?.url ? <img src={m.url} alt="" /> : <Icon name="image" size={18} />}</span>;
-}
-
-function MediaSlot({ label, mediaId, onPick, onClear }) {
-    const { media } = useCtx();
-    const item = media.find((m) => idEq(m.id, mediaId));
+function SelectField({ label, help, value, onChange, options, wide = false }) {
     return (
-        <div className="cfs-media">
-            <span className="cfs-label">{label}</span>
-            <div className="cfs-media-box">
-                <Thumb mediaId={mediaId} />
-                <span className="cfs-media-text"><strong>{item ? item.name : "Nothing selected"}</strong><small>{item ? item.alt || "No alt text yet" : "Choose from the Media Library"}</small></span>
-                <button type="button" className="cfs-btn-small" onClick={onPick}>{item ? "Change" : "Choose"}</button>
-                {item && <button type="button" className="cfs-iconbtn" aria-label="Remove image" onClick={onClear}><Icon name="close" size={15} /></button>}
-            </div>
-        </div>
+        <label className={`afs-field${wide ? " afs-wide" : ""}`}>
+            <span className="afs-label">{label}</span>
+            <select value={value ?? ""} onChange={(e) => onChange(e.target.value)}>
+                {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+            {help && <small>{help}</small>}
+        </label>
     );
 }
 
-function PanelHead({ title, text, children }) {
-    return <div className="cfs-panel-head"><div><h2>{title}</h2><p>{text}</p></div>{children}</div>;
-}
-
-/* ------------------- one list + card editor for every module ------------------- */
-
-function ModuleView({ mod, focusId, setFocusId }) {
-    const { data, edit, errors, askDelete } = useCtx();
-    const [q, setQ] = useState("");
-    const [type, setType] = useState("all");
-    const [status, setStatus] = useState("all");
-    const [sort, setSort] = useState("name");
-    const [shown, setShown] = useState(PAGE);
-    const [openId, setOpenId] = useState(focusId);
-    useEffect(() => { if (focusId) { setOpenId(focusId); setFocusId(null); } }, [focusId, setFocusId]);
-
-    const items = data[mod.key];
-    const term = q.trim().toLowerCase();
-    const list = useMemo(() => {
-        const out = items.map((x, i) => ({ x, i })).filter(({ x }) =>
-            (type === "all" || x[mod.typeField] === type) &&
-            (status === "all" || (status === "published") === isPub(mod, x)) &&
-            (!term || `${x[mod.nameKey]} ${x.category || ""} ${x.description || x.summary || ""}`.toLowerCase().includes(term)));
-        out.sort((a, b) => (sort === "name-desc" ? -1 : 1) * String(a.x[mod.nameKey]).localeCompare(String(b.x[mod.nameKey])));
-        return out;
-    }, [items, type, status, term, sort, mod]);
-
-    const add = () => { const item = mod.blank(); edit((d) => { d[mod.key].push(item); }); setOpenId(item.id); setQ(""); setType("all"); setStatus("all"); };
-    const pubCount = items.filter((x) => isPub(mod, x)).length;
-
+/* type a word, press Enter, it becomes a little tag */
+function Chips({ label, help, values = [], onChange, placeholder }) {
+    const [text, setText] = useState("");
+    const add = () => {
+        const v = text.trim();
+        if (v && !values.includes(v)) onChange([...values, v]);
+        setText("");
+    };
     return (
-        <div className="cfs-panel">
-            <PanelHead title={mod.title} text={`${mod.text} ${pubCount} of ${items.length} published.`}>
-                <button type="button" className="cfs-btn-small" onClick={add}><Icon name="plus" size={15} /> {mod.add}</button>
-            </PanelHead>
-            <div className="cfs-toolbar">
-                <label className="cfs-search"><Icon name="search" size={16} /><input type="search" value={q} placeholder={`Search ${mod.noun}s`} aria-label={`Search ${mod.noun}s`} onChange={(e) => { setQ(e.target.value); setShown(PAGE); }} /></label>
-                <select className="cfs-input" aria-label="Filter" value={type} onChange={(e) => { setType(e.target.value); setShown(PAGE); }}>
-                    <option value="all">{mod.allTypes}</option>{mod.typeOpts(data).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                </select>
-                <select className="cfs-input" aria-label="Status" value={status} onChange={(e) => { setStatus(e.target.value); setShown(PAGE); }}>
-                    <option value="all">Any status</option><option value="published">Published</option><option value="draft">Draft</option>
-                </select>
-                <select className="cfs-input" aria-label="Sort" value={sort} onChange={(e) => setSort(e.target.value)}><option value="name">A to Z</option><option value="name-desc">Z to A</option></select>
-            </div>
-            {list.length === 0 && <p className="cfs-empty">{items.length ? "Nothing matches these filters." : `No ${mod.noun}s yet. Add the first one.`}</p>}
-            <ol className="cfs-list">
-                {list.slice(0, shown).map(({ x, i }) => {
-                    const open = idEq(openId, x.id);
-                    const bad = Object.keys(errors).filter((k) => k.startsWith(`${mod.key}.${x.id}.`)).length;
-                    const pub = isPub(mod, x);
-                    const set = (k, v) => edit((d) => { const t = d[mod.key][i]; if (mod.key === "facilities" && k === "name" && (!t.slug || t.slug === slugify(t.name))) t.slug = slugify(v); t[k] = k === "slug" ? slugify(v) : v; });
-                    return (
-                        <li key={x.id} className="cfs-card">
-                            <div className="cfs-card-top">
-                                <button type="button" className="cfs-toggle" aria-expanded={open} onClick={() => setOpenId(open ? null : x.id)}>
-                                    <Thumb mediaId={x[mod.mediaKey]} />
-                                    <span className="cfs-toggle-text"><strong>{x[mod.nameKey] || `New ${mod.noun}`}</strong><small>{mod.sub(x)}</small></span>
-                                    <Icon name={open ? "up" : "down"} size={17} />
-                                </button>
-                                {bad > 0 && <span className="cfs-badge-error">{bad}</span>}
-                                {mod.key === "courses" && <span className="cfs-pill is-info">{x.sessions.length} session{x.sessions.length === 1 ? "" : "s"}</span>}
-                                {mod.key === "facilities" && <span className={`cfs-pill ${x.status === "operational" ? "is-ok" : "is-warn"}`}>{labelOf(FACILITY_STATUS, x.status)}</span>}
-                                <span className={`cfs-pill ${pub ? "is-ok" : "is-off"}`}>{pub ? "Published" : "Draft"}</span>
-                                <button type="button" className="cfs-iconbtn is-danger" aria-label={`Delete ${x[mod.nameKey] || mod.noun}`} onClick={() => askDelete({ what: x[mod.nameKey] || `this ${mod.noun}`, onConfirm: () => edit((d) => { d[mod.key].splice(i, 1); }) })}><Icon name="trash" size={16} /></button>
-                            </div>
-                            {open && (
-                                <div className="cfs-card-body">
-                                    <div className="cfs-grid">
-                                        {mod.fields.map((f) => (
-                                            <Field key={f.k} label={f.label} wide={f.wide} opts={f.opts} textarea={Boolean(f.rows)} rows={f.rows} errorKey={`${mod.key}.${x.id}.${f.k}`} value={x[f.k]} hint={f.hint ? f.hint(x) : undefined} onChange={(v) => set(f.k, v)} />
-                                        ))}
-                                    </div>
-                                    <MediaSlot label={mod.mediaLabel} mediaId={x[mod.mediaKey]} onPick={() => pickMediaFor(set, mod.mediaKey)} onClear={() => set(mod.mediaKey, null)} />
-                                    {mod.key === "courses" && <Sessions course={x} i={i} />}
-                                    <Switch checked={pub} label={pub ? "Published on the website" : "Draft, not on the website"} onChange={(v) => edit((d) => { setPub(mod, d[mod.key][i], v); })} />
-                                </div>
-                            )}
-                        </li>
-                    );
-                })}
-            </ol>
-            {list.length > shown && <button type="button" className="cfs-btn-outline" onClick={() => setShown((n) => n + PAGE)}>Show more ({list.length - shown} left)</button>}
-        </div>
-    );
-
-    function pickMediaFor(set, key) { pickerRef.current?.({ type: "image", onSelect: (m) => set(key, m.id) }); }
-}
-
-const pickerRef = { current: null };
-
-/* training_sessions rows, nested in a course */
-function Sessions({ course, i }) {
-    const { edit } = useCtx();
-    const upd = (j, k, v) => edit((d) => { d.courses[i].sessions[j][k] = v; });
-    return (
-        <div className="cfs-sub">
-            <div className="cfs-sub-head">
-                <h3>Sessions and calendar dates</h3>
-                <button type="button" className="cfs-btn-small" onClick={() => edit((d) => { d.courses[i].sessions.push({ id: uid(), startDate: "", endDate: "", venue: "", seats: "", registrationStatus: "open" }); })}><Icon name="plus" size={15} /> Add session</button>
-            </div>
-            {course.sessions.length === 0 && <p className="cfs-empty">No sessions yet. Add a date so the course appears in the calendar.</p>}
-            {course.sessions.map((s, j) => (
-                <div key={s.id} className="cfs-session">
-                    <div className="cfs-sub-head">
-                        <strong>Session {j + 1}</strong>
-                        <button type="button" className="cfs-iconbtn is-danger" aria-label={`Delete session ${j + 1}`} onClick={() => edit((d) => { d.courses[i].sessions.splice(j, 1); })}><Icon name="trash" size={15} /></button>
-                    </div>
-                    <div className="cfs-grid cfs-grid-3">
-                        <Field label="Starts" type="date" errorKey={`courses.${course.id}.session.${s.id}.start`} value={s.startDate} onChange={(v) => upd(j, "startDate", v)} />
-                        <Field label="Ends" type="date" errorKey={`courses.${course.id}.session.${s.id}.end`} value={s.endDate} onChange={(v) => upd(j, "endDate", v)} />
-                        <Field label="Registration" opts={REG_STATUS} value={s.registrationStatus} onChange={(v) => upd(j, "registrationStatus", v)} />
-                        <Field label="Venue" value={s.venue} onChange={(v) => upd(j, "venue", v)} />
-                        <Field label="Seats" type="number" errorKey={`courses.${course.id}.session.${s.id}.seats`} value={s.seats} onChange={(v) => upd(j, "seats", v === "" ? "" : Number(v))} />
-                    </div>
-                </div>
-            ))}
-        </div>
-    );
-}
-
-/* the training calendar: every session of every course, by date */
-function CalendarTab({ openCourse }) {
-    const { data, edit } = useCtx();
-    const [when, setWhen] = useState("upcoming");
-    const today = todayIso();
-    const rows = data.courses.flatMap((c, i) => c.sessions.map((s, j) => ({ c, i, s, j })))
-        .filter(({ s }) => (when === "all" ? true : when === "upcoming" ? (s.endDate || s.startDate) >= today : (s.endDate || s.startDate) < today))
-        .sort((a, b) => String(a.s.startDate).localeCompare(String(b.s.startDate)));
-    const month = (iso) => (iso ? new Date(`${iso}T00:00:00`).toLocaleDateString("en-GB", { month: "long", year: "numeric" }) : "No date");
-    const groups = rows.reduce((acc, r) => { const m = month(r.s.startDate); (acc[m] = acc[m] || []).push(r); return acc; }, {});
-    return (
-        <div className="cfs-panel">
-            <PanelHead title="Training calendar" text="Every session of every course, as visitors see it. Add or change dates on the course." />
-            <div className="cfs-chips" role="tablist" aria-label="Show">
-                {[["upcoming", "Upcoming"], ["past", "Past"], ["all", "All"]].map(([v, l]) => <button key={v} type="button" role="tab" aria-selected={when === v} className={when === v ? "is-active" : ""} onClick={() => setWhen(v)}>{l}</button>)}
-            </div>
-            {rows.length === 0 && <p className="cfs-empty">No sessions to show.</p>}
-            {Object.entries(groups).map(([m, list]) => (
-                <section key={m} className="cfs-month">
-                    <h3>{m}</h3>
-                    <ul className="cfs-list">
-                        {list.map(({ c, i, s, j }) => (
-                            <li key={s.id} className="cfs-readrow">
-                                <strong>{c.title || "Untitled course"}<small>{fmtDate(s.startDate)}{s.endDate ? ` to ${fmtDate(s.endDate)}` : ""}{s.venue ? ` · ${s.venue}` : ""}</small></strong>
-                                <span className={`cfs-pill ${c.status === "published" ? "is-ok" : "is-off"}`}>{c.status === "published" ? "Published" : "Draft"}</span>
-                                <select className="cfs-input cfs-mini" aria-label="Registration" value={s.registrationStatus} onChange={(e) => edit((d) => { d.courses[i].sessions[j].registrationStatus = e.target.value; })}>{REG_STATUS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
-                                <button type="button" className="cfs-btn-small" onClick={() => openCourse(c.id)}><Icon name="edit" size={14} /> Edit course</button>
-                            </li>
-                        ))}
-                    </ul>
-                </section>
-            ))}
-        </div>
-    );
-}
-
-/* --------------------------- history, picker --------------------------- */
-
-const ACTION_TONE = { CREATE: "is-new", UPDATE: "is-info", PUBLISH: "is-ok", UNPUBLISH: "is-warn", DELETE: "is-danger", RESTORE: "is-ok" };
-
-function HistoryPanel({ history }) {
-    return (
-        <div className="cfs-panel cfs-narrow">
-            <PanelHead title="History" text="Every change in Facilities and Services, from the audit log." />
-            {history.length === 0 && <p className="cfs-empty">Nothing recorded yet.</p>}
-            <ol className="cfs-history">
-                {history.map((h) => (
-                    <li key={h.id}>
-                        <span className={`cfs-pill ${ACTION_TONE[h.action] || "is-info"}`}>{h.action}</span>
-                        <div><strong>{h.label}</strong><small>{h.user} · {timeAgo(h.at)}</small>
-                            {h.changes?.length > 0 && <ul>{h.changes.map((c, k) => <li key={k}>{c.field}: {c.from} → {c.to}</li>)}</ul>}</div>
-                    </li>
+        <div className="afs-field afs-wide">
+            <span className="afs-label">{label}</span>
+            <div className="afs-chips">
+                {values.map((v, i) => (
+                    <span className="afs-chip" key={v}>
+                        {v}
+                        <button type="button" aria-label={`Remove ${v}`} onClick={() => onChange(values.filter((_, n) => n !== i))}>×</button>
+                    </span>
                 ))}
-            </ol>
+                <input
+                    value={text}
+                    placeholder={placeholder}
+                    onChange={(e) => setText(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter" || e.key === ",") { e.preventDefault(); add(); } }}
+                    onBlur={add}
+                />
+                <button type="button" className="afs-chip-add" onClick={add}>+ Add</button>
+            </div>
+            {help && <small>{help}</small>}
         </div>
     );
 }
 
-function MediaPicker({ state, media, onClose, onUpload }) {
-    const fileRef = useRef(null);
-    const titleId = useId();
-    const list = media.filter((m) => !state.type || m.type === state.type);
+function Toggle({ checked, onChange, children, help }) {
     return (
-        <div className="cfs-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-            <div className="cfs-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId}>
-                <div className="cfs-dialog-head"><h2 id={titleId}>Media Library</h2><button type="button" className="cfs-iconbtn" aria-label="Close" onClick={onClose}><Icon name="close" size={16} /></button></div>
-                <div className="cfs-media-grid">
-                    {list.map((m) => (
-                        <button key={m.id} type="button" className="cfs-media-item" onClick={() => { state.onSelect(m); onClose(); }}>
-                            <span className="cfs-media-preview">{m.url ? <img src={m.url} alt="" /> : <Icon name="image" size={26} />}</span><strong>{m.name}</strong><small>{m.size}</small>
+        <label className="afs-toggle">
+            <input type="checkbox" checked={Boolean(checked)} onChange={(e) => onChange(e.target.checked)} />
+            <span className="afs-toggle-track" />
+            <span className="afs-toggle-text"><b>{children}</b>{help && <small>{help}</small>}</span>
+        </label>
+    );
+}
+
+function ImageField({ label, value, onChange }) {
+    const src = imgUrl(value);
+    const [bad, setBad] = useState(false);
+    useEffect(() => setBad(false), [src]);
+    const ok = !!src && !bad;
+    return (
+        <div className="afs-field afs-wide">
+            <span className="afs-label">{label}</span>
+            <div className="afs-image">
+                <div className={`afs-thumb${ok ? " is-ok" : ""}`}>
+                    {ok ? <img src={src} alt="" onError={() => setBad(true)} /> : <PhotoIcon />}
+                </div>
+                <div className="afs-image-side">
+                    <input type="text" value={value ?? ""} placeholder="Example: lab.jpg" onChange={(e) => onChange(e.target.value)} />
+                    <small className={bad ? "afs-err" : ""}>
+                        {!value && "No photo yet. The page will show a grey picture box."}
+                        {value && bad && "We cannot find this photo. Check the spelling, and make sure the file is uploaded to public/images/coeuas/facilities/."}
+                        {value && !bad && "Photo found."}
+                    </small>
+                </div>
+            </div>
+        </div>
+    );
+}
+
+/* "Delete" turns into "Sure? Yes / No" so nothing is lost by accident */
+function ConfirmButton({ onConfirm, children, className = "", yes = "Yes, delete" }) {
+    const [ask, setAsk] = useState(false);
+    useEffect(() => {
+        if (!ask) return undefined;
+        const t = setTimeout(() => setAsk(false), 5000);
+        return () => clearTimeout(t);
+    }, [ask]);
+    if (!ask) return <button type="button" className={className} onClick={() => setAsk(true)}>{children}</button>;
+    return (
+        <span className="afs-confirm">
+            <span>Sure?</span>
+            <button type="button" className="afs-yes" onClick={() => { setAsk(false); onConfirm(); }}>{yes}</button>
+            <button type="button" onClick={() => setAsk(false)}>No</button>
+        </span>
+    );
+}
+
+function Panel({ id, open, onToggle, number, title, subtitle, tags, actions, children }) {
+    return (
+        <section className={`afs-panel${open ? " is-open" : ""}`} data-ed={id}>
+            <div className="afs-panel-head">
+                <button type="button" className="afs-panel-toggle" onClick={onToggle} aria-expanded={open}>
+                    <span className="afs-num">{number}</span>
+                    <span className="afs-panel-text">
+                        <strong>{title}</strong>
+                        {subtitle && <small>{subtitle}</small>}
+                    </span>
+                    {tags}
+                    <Chevron />
+                </button>
+                {actions && <div className="afs-panel-actions">{actions}</div>}
+            </div>
+            {open && <div className="afs-panel-body">{children}</div>}
+        </section>
+    );
+}
+
+function MiniButtons({ index, total, onUp, onDown, onCopy, onDelete, deleteLabel = "Delete" }) {
+    return (
+        <div className="afs-mini">
+            <button type="button" title="Move up" aria-label="Move up" disabled={index === 0} onClick={onUp}>↑</button>
+            <button type="button" title="Move down" aria-label="Move down" disabled={index === total - 1} onClick={onDown}>↓</button>
+            {onCopy && <button type="button" title="Make a copy" aria-label="Make a copy" onClick={onCopy}>Copy</button>}
+            <ConfirmButton className="afs-del" onConfirm={onDelete}>{deleteLabel}</ConfirmButton>
+        </div>
+    );
+}
+
+/* ========================================================================
+   LEFT SIDE: EDITORS
+======================================================================== */
+
+function HeroEditor({ hero, sections, patch }) {
+    const lines = hero.headline && hero.headline.length ? hero.headline : [""];
+    const hl = hero.highlight ? lines.findIndex((l) => l === hero.highlight) : -1;
+    const stats = hero.stats || [];
+
+    const setLines = (next, extra = {}) => patch({ headline: next, ...extra });
+    const setLine = (i, v) => {
+        const next = [...lines];
+        const wasHl = i === hl;
+        next[i] = v;
+        setLines(next, wasHl ? { highlight: v } : {});
+    };
+    const nested = (key, field, v) => patch({ [key]: { ...(hero[key] || {}), [field]: v } });
+    const setStat = (i, p) => patch({ stats: stats.map((s, n) => (n === i ? { ...s, ...p } : s)) });
+
+    const sectionOptions = sections.map((s) => ({ value: s.id, label: s.label || s.title || s.id }));
+    const countOptions = [
+        { value: "", label: "I will type the number myself" },
+        ...sections.filter((s) => s.type !== "cta").map((s) => ({ value: s.id, label: `Count the items in: ${s.label || s.title}` })),
+    ];
+
+    return (
+        <div className="afs-body-stack">
+            <div className="afs-block">
+                <h4>Headline</h4>
+                <p className="afs-help">The big words at the very top. Each box is one line. Pick which line gets the blue colour.</p>
+                <div className="afs-lines">
+                    {lines.map((l, i) => (
+                        <div className="afs-line" key={i}>
+                            <input type="text" value={l} placeholder={`Line ${i + 1}`} onChange={(e) => setLine(i, e.target.value)} />
+                            <label className={`afs-pick${hl === i ? " is-on" : ""}`}>
+                                <input type="radio" name="afs-hl" checked={hl === i} disabled={!l.trim()} onChange={() => patch({ highlight: l })} />
+                                Blue
+                            </label>
+                            <button type="button" aria-label="Move line up" disabled={i === 0} onClick={() => setLines(moveIn(lines, i, -1))}>↑</button>
+                            <button type="button" aria-label="Move line down" disabled={i === lines.length - 1} onClick={() => setLines(moveIn(lines, i, 1))}>↓</button>
+                            <button type="button" className="afs-x" aria-label="Remove line" disabled={lines.length === 1} onClick={() => setLines(lines.filter((_, n) => n !== i), i === hl ? { highlight: "" } : {})}>×</button>
+                        </div>
+                    ))}
+                </div>
+                <div className="afs-row-actions">
+                    <button type="button" className="afs-btn afs-btn-soft" onClick={() => setLines([...lines, ""])}>+ Add a line</button>
+                    {hl >= 0 && <button type="button" className="afs-btn afs-btn-text" onClick={() => patch({ highlight: "" })}>Remove blue colour</button>}
+                </div>
+            </div>
+
+            <div className="afs-grid">
+                <Field label="Small text above the headline" value={hero.eyebrow} onChange={(v) => patch({ eyebrow: v })} />
+                <Field label="Intro text under the headline" value={hero.lead} onChange={(v) => patch({ lead: v })} textarea wide invalid={!String(hero.lead || "").trim()} />
+                <ImageField label="Background photo (optional)" value={hero.image} onChange={(v) => patch({ image: v })} />
+            </div>
+
+            <div className="afs-block">
+                <h4>Buttons</h4>
+                <p className="afs-help">Leave a button's label empty to hide it.</p>
+                <div className="afs-grid">
+                    <Field label="First button: words" value={hero.primary?.label} onChange={(v) => nested("primary", "label", v)} />
+                    <SelectField
+                        label="First button: scrolls down to"
+                        value={hero.primary?.target || ""}
+                        onChange={(v) => nested("primary", "target", v)}
+                        options={[{ value: "", label: "Choose a section..." }, ...sectionOptions]}
+                    />
+                    <Field label="Second button: words" value={hero.secondary?.label} onChange={(v) => nested("secondary", "label", v)} />
+                    <Field label="Second button: opens page" value={hero.secondary?.href} onChange={(v) => nested("secondary", "href", v)} placeholder="/contact" help="Start with / to open a page on this site." />
+                </div>
+            </div>
+
+            <div className="afs-block">
+                <h4>Place label</h4>
+                <div className="afs-grid">
+                    <Field label="Place" value={hero.caption?.place} onChange={(v) => nested("caption", "place", v)} />
+                    <Field label="Short note" value={hero.caption?.note} onChange={(v) => nested("caption", "note", v)} />
+                </div>
+            </div>
+
+            <div className="afs-block">
+                <div className="afs-block-head">
+                    <div>
+                        <h4>Big numbers ("At a glance")</h4>
+                        <p className="afs-help">Numbers can count your items by themselves, so they are always correct.</p>
+                    </div>
+                    <button type="button" className="afs-btn afs-btn-soft" onClick={() => patch({ stats: [...stats, { label: "New number", of: "", value: 0, note: "" }] })}>+ Add a number</button>
+                </div>
+                {stats.map((s, i) => (
+                    <div className="afs-card-mini" key={i}>
+                        <div className="afs-grid">
+                            <Field label="Name" value={s.label} onChange={(v) => setStat(i, { label: v })} />
+                            <Field label="Small description" value={s.note} onChange={(v) => setStat(i, { note: v })} />
+                            <SelectField label="Where does the number come from?" value={s.of || ""} onChange={(v) => setStat(i, { of: v })} options={countOptions} />
+                            {!s.of && (
+                                <Field label="The number" value={s.value ?? 0} onChange={(v) => setStat(i, { value: v === "" ? "" : Number(v.replace(/\D/g, "")) })} />
+                            )}
+                        </div>
+                        <div className="afs-card-mini-foot">
+                            <button type="button" className="afs-btn afs-btn-text" disabled={i === 0} onClick={() => patch({ stats: moveIn(stats, i, -1) })}>↑ Up</button>
+                            <button type="button" className="afs-btn afs-btn-text" disabled={i === stats.length - 1} onClick={() => patch({ stats: moveIn(stats, i, 1) })}>↓ Down</button>
+                            <ConfirmButton className="afs-del" onConfirm={() => patch({ stats: stats.filter((_, n) => n !== i) })}>Delete</ConfirmButton>
+                        </div>
+                    </div>
+                ))}
+            </div>
+        </div>
+    );
+}
+
+function ItemCard({ s, it, i, total, open, api }) {
+    const upd = (p) => api.patchItem(s.id, it.id, p);
+    const type = s.type;
+    return (
+        <article className={`afs-item${open ? " is-open" : ""}`} data-ed-item={`${s.id}::${it.id}`}>
+            <div className="afs-item-head">
+                <button type="button" className="afs-item-toggle" aria-expanded={open} onClick={() => api.setFocus(s.id, open ? null : it.id)}>
+                    <span className="afs-item-n">{i + 1}</span>
+                    <strong>{it.title || <em>Untitled</em>}</strong>
+                    <Chevron />
+                </button>
+                <MiniButtons
+                    index={i}
+                    total={total}
+                    onUp={() => api.moveItem(s.id, i, -1)}
+                    onDown={() => api.moveItem(s.id, i, 1)}
+                    onCopy={() => api.copyItem(s.id, i)}
+                    onDelete={() => api.removeItem(s.id, it.id)}
+                />
+            </div>
+
+            {open && (
+                <div className="afs-item-body">
+                    <div className="afs-grid">
+                        <Field label="Title" value={it.title} onChange={(v) => upd({ title: v })} invalid={!String(it.title || "").trim()} wide />
+
+                        {type === "cards" && (
+                            <>
+                                <Field label="Small label on the card" value={it.tag} onChange={(v) => upd({ tag: v })} placeholder="Example: Lab" />
+                                <Field label="Description" value={it.text} onChange={(v) => upd({ text: v })} textarea wide />
+                                <ImageField label="Photo" value={it.image} onChange={(v) => upd({ image: v })} />
+                                <Chips label="Feature tags (optional)" values={it.specs || []} onChange={(v) => upd({ specs: v })} placeholder="Type a word, press Enter" help="Short words shown under the description, like Fixed-wing." />
+                            </>
+                        )}
+
+                        {type === "programme" && (
+                            <Field label="Extra note (optional)" value={it.text} onChange={(v) => upd({ text: v })} textarea wide />
+                        )}
+
+                        {type === "steps" && (
+                            <>
+                                <Field label="Description" value={it.text} onChange={(v) => upd({ text: v })} textarea wide />
+                                <Chips label="Bullet points (optional)" values={it.points || []} onChange={(v) => upd({ points: v })} placeholder="Type a point, press Enter" />
+                            </>
+                        )}
+
+                        {(type === "tiles" || type === "list") && (
+                            <>
+                                <Field label="Description" value={it.text} onChange={(v) => upd({ text: v })} textarea wide />
+                                <Field label="Link to a page (optional)" value={it.href} onChange={(v) => upd({ href: v })} placeholder="/contact" help="Empty = just information, not clickable. Start with / for pages on this site." />
+                                <Field label="Words on the link" value={it.cta} onChange={(v) => upd({ cta: v })} placeholder={type === "tiles" ? "Learn more" : "Open"} />
+                            </>
+                        )}
+
+                        {type === "cta" && (
+                            <>
+                                <Field label="Small description" value={it.text} onChange={(v) => upd({ text: v })} wide />
+                                <Field label="Link to page" value={it.href} onChange={(v) => upd({ href: v })} placeholder="/contact" invalid={!String(it.href || "").trim()} help="Start with / for pages on this site." wide />
+                            </>
+                        )}
+                    </div>
+
+                    {type !== "cta" && (
+                        <details className="afs-adv">
+                            <summary>Advanced options (most people can skip this)</summary>
+                            <div className="afs-grid">
+                                <Field
+                                    label="Jump-link name"
+                                    value={it.anchor}
+                                    onChange={(v) => upd({ anchor: slug(v) })}
+                                    help="Lets menu links like /coeuas/facilities#laboratories jump to this item. Do not change it if the site menu already uses it."
+                                    wide
+                                />
+                            </div>
+                        </details>
+                    )}
+                </div>
+            )}
+        </article>
+    );
+}
+
+function SectionBody({ s, sections, focusItem, api }) {
+    const items = s.items || [];
+    const lay = LAYOUT[s.type] || LAYOUT.cards;
+    const isCta = s.type === "cta";
+    const patch = (p) => api.patchSection(s.id, p);
+    const facts = s.facts || [];
+    const setFact = (i, p) => patch({ facts: facts.map((f, n) => (n === i ? { ...f, ...p } : f)) });
+    const link = s.link || { label: "", href: "" };
+
+    return (
+        <div className="afs-body-stack">
+            <div className="afs-grid">
+                {!isCta && <Field label="Name in the menu" value={s.label} onChange={(v) => patch({ label: v })} help="Short name shown in the sticky menu." />}
+                {!isCta && <Field label="Small text above the title" value={s.eyebrow} onChange={(v) => patch({ eyebrow: v })} />}
+                <Field label="Title" value={s.title} onChange={(v) => patch({ title: v })} invalid={!String(s.title || "").trim()} wide />
+                <Field label="Short description" value={s.text} onChange={(v) => patch({ text: v })} textarea wide />
+                {isCta && <Field label="Small print at the bottom" value={s.footer} onChange={(v) => patch({ footer: v })} wide />}
+            </div>
+
+            <div className="afs-block">
+                <h4>Background colour</h4>
+                <div className="afs-swatches" role="radiogroup" aria-label="Background colour">
+                    {TONES.map((t) => (
+                        <button type="button" role="radio" aria-checked={(s.tone || "dark") === t.value} className={(s.tone || "dark") === t.value ? "is-on" : ""} key={t.value} onClick={() => patch({ tone: t.value })}>
+                            <i style={{ background: t.color }} />{t.name}
                         </button>
                     ))}
-                    {list.length === 0 && <p className="cfs-empty">The library has no images yet.</p>}
-                </div>
-                <div className="cfs-dialog-actions">
-                    <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => { if (e.target.files[0]) onUpload(e.target.files[0]); e.target.value = ""; }} />
-                    <button type="button" className="cfs-btn-outline" onClick={() => fileRef.current?.click()}><Icon name="upload" size={15} /> Upload new</button>
-                    <button type="button" className="cfs-btn-dark" onClick={onClose}>Done</button>
                 </div>
             </div>
+
+            <div className="afs-toggles">
+                <Toggle checked={s.visible !== false} onChange={(v) => patch({ visible: v })} help="Turn off to hide it without deleting.">Show this section on the website</Toggle>
+                {!isCta && <Toggle checked={s.nav !== false} onChange={(v) => patch({ nav: v })}>Show it in the sticky menu</Toggle>}
+            </div>
+
+            {s.type === "programme" && (
+                <>
+                    <div className="afs-block">
+                        <h4>Main photo</h4>
+                        <ImageField label="Photo" value={s.image} onChange={(v) => patch({ image: v })} />
+                    </div>
+
+                    <div className="afs-block">
+                        <div className="afs-block-head">
+                            <div><h4>Key facts</h4><p className="afs-help">Short pairs like "Site: Sungai Batu Pahat".</p></div>
+                            <button type="button" className="afs-btn afs-btn-soft" onClick={() => patch({ facts: [...facts, { label: "", value: "" }] })}>+ Add a fact</button>
+                        </div>
+                        {facts.map((f, i) => (
+                            <div className="afs-card-mini" key={i}>
+                                <div className="afs-grid">
+                                    <Field label="Label" value={f.label} onChange={(v) => setFact(i, { label: v })} />
+                                    <Field label="Value" value={f.value} onChange={(v) => setFact(i, { value: v })} />
+                                </div>
+                                <div className="afs-card-mini-foot">
+                                    <ConfirmButton className="afs-del" onConfirm={() => patch({ facts: facts.filter((_, n) => n !== i) })}>Delete</ConfirmButton>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+
+                    <div className="afs-block">
+                        <h4>Button (optional)</h4>
+                        <p className="afs-help">Leave both empty for no button.</p>
+                        <div className="afs-grid">
+                            <Field label="Words on the button" value={link.label} onChange={(v) => patch({ link: { ...link, label: v } })} />
+                            <Field label="Opens page" value={link.href} onChange={(v) => patch({ link: { ...link, href: v } })} placeholder="/research" />
+                        </div>
+                    </div>
+
+                    <Field label="Heading above the list of parts" value={s.partsTitle} onChange={(v) => patch({ partsTitle: v })} wide />
+                </>
+            )}
+
+            <div className="afs-block">
+                <div className="afs-block-head">
+                    <div>
+                        <h4>{isCta ? "Buttons" : s.type === "programme" ? "List of parts" : "Items in this section"}</h4>
+                        <p className="afs-help">Click an item to edit it. Use the arrows to change the order.</p>
+                    </div>
+                    <button type="button" className="afs-btn afs-btn-soft" onClick={() => api.addItem(s.id)}>+ Add a {lay.item}</button>
+                </div>
+                <div className="afs-items">
+                    {items.map((it, i) => (
+                        <ItemCard key={it.id} s={s} it={it} i={i} total={items.length} open={focusItem === it.id} api={api} />
+                    ))}
+                    {items.length === 0 && <div className="afs-empty">Nothing here yet. Press "+ Add a {lay.item}".</div>}
+                </div>
+            </div>
+
+            <details className="afs-adv">
+                <summary>Advanced options (most people can skip this)</summary>
+                <div className="afs-grid">
+                    <SelectField
+                        label="Section style"
+                        value={s.type}
+                        onChange={(v) => patch({ type: v, ...(v === "cta" ? { nav: false } : {}) })}
+                        options={LAYOUTS.map((l) => ({ value: l.value, label: l.name }))}
+                        help={lay.desc}
+                    />
+                    <CommitField
+                        label="Section ID"
+                        value={s.id}
+                        onCommit={(v) => api.changeId(s.id, v)}
+                        help="Used for jump links. Changing it can break menu links, so only change it if you know why."
+                    />
+                </div>
+            </details>
         </div>
     );
 }
 
-/* ---------------------- full-page preview (public look) ---------------------- */
+/* ========================================================================
+   RIGHT SIDE: LIVE PREVIEW
+======================================================================== */
 
-const SITE_NAV = ["Home", "About", "People", "Research and Innovation", "Publications", "Facilities and Services", "Engagement", "Contact"];
-const DEVICES = [{ key: "desktop", label: "Desktop", width: null }, { key: "tablet", label: "Tablet", width: 820 }, { key: "mobile", label: "Mobile", width: 390 }];
+function PvImage({ file, hints, className = "" }) {
+    const src = imgUrl(file);
+    const [bad, setBad] = useState(false);
+    useEffect(() => setBad(false), [src]);
+    const live = !!src && !bad;
+    return (
+        <div className={`afs-pv-media ${className}${live ? " is-live" : ""}`}>
+            {live ? <img src={src} alt="" onError={() => setBad(true)} /> : (
+                <div className="afs-pv-ph"><PhotoIcon />{hints && <b>Photo slot</b>}</div>
+            )}
+        </div>
+    );
+}
 
-function PreviewModal({ data, media, mod, onClose, previewUrl }) {
+const Empty = ({ children }) => <em className="afs-pv-empty">{children}</em>;
+
+function LivePreview({ content, focus, onPick }) {
     const [device, setDevice] = useState("desktop");
-    const width = DEVICES.find((d) => d.key === device).width;
-    const imgOf = (id) => media.find((m) => idEq(m.id, id))?.url || null;
+    const width = DEVICES[device].w;
+    const boxRef = useRef(null);
+    const siteRef = useRef(null);
+    const [boxW, setBoxW] = useState(640);
+    const [siteH, setSiteH] = useState(900);
+
     useEffect(() => {
-        const onKey = (e) => e.key === "Escape" && onClose();
-        document.addEventListener("keydown", onKey);
-        const prev = document.body.style.overflow;
-        document.body.style.overflow = "hidden";
-        return () => { document.removeEventListener("keydown", onKey); document.body.style.overflow = prev; };
-    }, [onClose]);
+        const box = boxRef.current;
+        const site = siteRef.current;
+        if (!box || !site || typeof ResizeObserver === "undefined") return undefined;
+        const ro = new ResizeObserver(() => { setBoxW(box.clientWidth); setSiteH(site.offsetHeight); });
+        ro.observe(box);
+        ro.observe(site);
+        return () => ro.disconnect();
+    }, []);
 
-    const live = data[mod.key].filter((x) => isPub(mod, x));
-    const hidden = data[mod.key].length - live.length;
-    const Pic = ({ id }) => { const s = imgOf(id); return s ? <img className="cfv-pic" src={s} alt="" /> : <span className="cfv-pic is-empty" />; };
-    const groupBy = (items, key, opts) => { const g = {}; items.forEach((x) => { const k = x[key] || "Other"; (g[k] = g[k] || []).push(x); }); return Object.entries(g).map(([k, v]) => [labelOf(opts || [], k), v]); };
-    const today = todayIso();
+    const scale = Math.min(1, Math.max(0.2, (boxW - 24) / width));
 
-    let groups = [];
-    if (mod.key === "facilities") groups = groupBy(live, "facilityType", FACILITY_TYPES);
-    if (mod.key === "services") groups = groupBy(live, "category");
-    if (mod.key === "solutions") groups = groupBy(live, "sector", SECTORS);
-    if (mod.key === "courses") groups = groupBy(live, "courseType", COURSE_TYPES);
+    /* scroll the preview to what is being edited */
+    useEffect(() => {
+        if (focus.from === "preview" || !boxRef.current || !siteRef.current || !focus.sec) return;
+        const key = focus.item ? `${focus.sec}::${focus.item}` : focus.sec;
+        const nodes = Array.from(boxRef.current.querySelectorAll("[data-pv]"));
+        const el = nodes.find((n) => n.dataset.pv === key) || nodes.find((n) => n.dataset.pv === focus.sec);
+        if (!el) return;
+        const top = el.getBoundingClientRect().top - siteRef.current.getBoundingClientRect().top;
+        boxRef.current.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+    }, [focus]);
 
-    const card = (x) => (
-        <li key={x.id} className="cfv-card">
-            <Pic id={x[mod.mediaKey]} />
-            <b>{x[mod.nameKey]}</b>
-            <span>{x.description || x.summary}</span>
-            {mod.key === "facilities" && lines(x.specifications).length > 0 && <ul className="cfv-specs">{lines(x.specifications).map((s) => <li key={s}>{s}</li>)}</ul>}
-            {mod.key === "facilities" && x.status !== "operational" && <em>{labelOf(FACILITY_STATUS, x.status)}</em>}
-            {mod.key === "solutions" && x.caseStudyBody && <em>Case study available</em>}
-            {mod.key === "courses" && x.duration && <small>{x.duration}</small>}
-            {mod.key === "courses" && x.sessions.filter((s) => (s.endDate || s.startDate) >= today).sort((a, b) => a.startDate.localeCompare(b.startDate)).map((s) => (
-                <em key={s.id}>{fmtDate(s.startDate)}{s.venue ? `, ${s.venue}` : ""} · {labelOf(REG_STATUS, s.registrationStatus)}</em>
-            ))}
-        </li>
+    const c = content;
+    const h = c.hero;
+    const hints = c.settings?.showSlotHints !== false;
+    const lines = (h.headline || []).filter((l) => l && l.trim());
+    const shown = c.sections.filter((s) => s.visible !== false);
+    const navList = shown.filter((s) => s.nav !== false && s.type !== "cta");
+    const countOf = (id) => { const s = c.sections.find((x) => x.id === id); return s && s.items ? s.items.length : 0; };
+    const stats = (h.stats || []).map((s) => ({ ...s, n: s.of ? countOf(s.of) : Number(s.value) || 0 }));
+
+    const isFocus = (sec, item) => focus.sec === sec && (item ? focus.item === item : !focus.item);
+    const pick = (sec, item = null) => (e) => { e.stopPropagation(); onPick(sec, item); };
+    const itemProps = (s, it) => ({
+        "data-pv": `${s.id}::${it.id}`,
+        onClick: pick(s.id, it.id),
+        className: isFocus(s.id, it.id) ? "is-focus" : "",
+    });
+
+    const Head = ({ s, n }) => (
+        <header className="afs-pv-head">
+            <p className="afs-pv-kicker"><span>{pad(n)}</span>{s.eyebrow || s.label || <Empty>Small text</Empty>}</p>
+            <h2>{s.title || <Empty>Add a title</Empty>}</h2>
+            {s.text && <p className="afs-pv-lede">{s.text}</p>}
+        </header>
     );
 
+    const body = (s, n) => {
+        const items = s.items || [];
+        const cls = (it, base) => `${base} ${itemProps(s, it).className}`;
+        switch (s.type) {
+            case "cards":
+                return (
+                    <div className="afs-pv-wrap">
+                        <Head s={s} n={n} />
+                        <div className="afs-pv-cards">
+                            {items.map((it) => (
+                                <article key={it.id} data-pv={`${s.id}::${it.id}`} onClick={pick(s.id, it.id)} className={cls(it, "afs-pv-card")}>
+                                    <PvImage file={it.image} hints={hints} />
+                                    <div className="afs-pv-card-body">
+                                        {it.tag && <span className="afs-pv-tag">{it.tag}</span>}
+                                        <h3>{it.title || <Empty>Untitled</Empty>}</h3>
+                                        <p>{it.text}</p>
+                                        {it.specs && it.specs.length > 0 && <ul className="afs-pv-specs">{it.specs.map((x) => <li key={x}>{x}</li>)}</ul>}
+                                    </div>
+                                </article>
+                            ))}
+                        </div>
+                    </div>
+                );
+            case "programme":
+                return (
+                    <div className="afs-pv-wrap">
+                        <Head s={s} n={n} />
+                        <div className="afs-pv-prog">
+                            <div>
+                                <dl className="afs-pv-facts">
+                                    {(s.facts || []).map((f, i) => <div key={i}><dt>{f.label}</dt><dd>{f.value}</dd></div>)}
+                                </dl>
+                                {s.link && s.link.label && <span className="afs-pv-btn">{s.link.label} →</span>}
+                            </div>
+                            <PvImage file={s.image} hints={hints} className="is-wide" />
+                        </div>
+                        {items.length > 0 && (
+                            <>
+                                {s.partsTitle && <h3 className="afs-pv-sub">{s.partsTitle}</h3>}
+                                <ul className="afs-pv-parts">
+                                    {items.map((p) => (
+                                        <li key={p.id} data-pv={`${s.id}::${p.id}`} onClick={pick(s.id, p.id)} className={isFocus(s.id, p.id) ? "is-focus" : ""}>
+                                            <b>{p.title || <Empty>Untitled</Empty>}</b>
+                                            {p.text && <small>{p.text}</small>}
+                                        </li>
+                                    ))}
+                                </ul>
+                            </>
+                        )}
+                    </div>
+                );
+            case "steps":
+                return (
+                    <div className="afs-pv-wrap">
+                        <Head s={s} n={n} />
+                        <ol className="afs-pv-steps">
+                            {items.map((it, i) => (
+                                <li key={it.id} data-pv={`${s.id}::${it.id}`} onClick={pick(s.id, it.id)} className={cls(it, "afs-pv-step")}>
+                                    <span className="afs-pv-step-n">{i + 1}</span>
+                                    <h3>{it.title || <Empty>Untitled</Empty>}</h3>
+                                    <p>{it.text}</p>
+                                    {it.points && it.points.length > 0 && <ul className="afs-pv-points">{it.points.map((x) => <li key={x}>{x}</li>)}</ul>}
+                                </li>
+                            ))}
+                        </ol>
+                    </div>
+                );
+            case "tiles":
+                return (
+                    <div className="afs-pv-wrap">
+                        <Head s={s} n={n} />
+                        <div className="afs-pv-tiles">
+                            {items.map((it) => (
+                                <div key={it.id} data-pv={`${s.id}::${it.id}`} onClick={pick(s.id, it.id)} className={cls(it, "afs-pv-tile")}>
+                                    <h3>{it.title || <Empty>Untitled</Empty>}</h3>
+                                    {it.text && <p>{it.text}</p>}
+                                    {it.href && <span className="afs-pv-more">{it.cta || "Learn more"} →</span>}
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                );
+            case "list":
+                return (
+                    <div className="afs-pv-wrap afs-pv-split">
+                        <Head s={s} n={n} />
+                        <div className="afs-pv-rows">
+                            {items.map((it) => (
+                                <div key={it.id} data-pv={`${s.id}::${it.id}`} onClick={pick(s.id, it.id)} className={cls(it, "afs-pv-row")}>
+                                    <span><b>{it.title || <Empty>Untitled</Empty>}</b>{it.text && <small>{it.text}</small>}</span>
+                                    {it.href && <span className="afs-pv-more">{it.cta || "Open"} →</span>}
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                );
+            case "cta":
+                return (
+                    <div className="afs-pv-wrap afs-pv-cta">
+                        <div>
+                            <h2>{s.title || <Empty>Add a title</Empty>}</h2>
+                            {s.text && <p className="afs-pv-lede">{s.text}</p>}
+                            {s.footer && <p className="afs-pv-foot">{s.footer}</p>}
+                        </div>
+                        <div className="afs-pv-cta-links">
+                            {items.map((it, i) => (
+                                <div key={it.id} data-pv={`${s.id}::${it.id}`} onClick={pick(s.id, it.id)} className={cls(it, "afs-pv-cta-link")}>
+                                    <span className="afs-pv-cta-n">{pad(i)}</span>
+                                    <span><b>{it.title || <Empty>Untitled</Empty>}</b>{it.text && <small>{it.text}</small>}</span>
+                                    <span>→</span>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                );
+            default:
+                return null;
+        }
+    };
+
     return (
-        <div className="cfv-overlay" role="dialog" aria-modal="true" aria-label="Page preview">
-            <div className="cfv-bar">
-                <div className="cfv-bar-left"><span className="cfv-live"><i /> Preview</span><small>Your current edits, not the live page.{hidden > 0 && ` ${hidden} draft${hidden === 1 ? "" : "s"} hidden.`}</small></div>
-                <div className="cfv-devices" role="tablist" aria-label="Screen size">
-                    {DEVICES.map((d) => <button key={d.key} type="button" role="tab" aria-selected={device === d.key} className={device === d.key ? "is-on" : ""} onClick={() => setDevice(d.key)}>{d.label}</button>)}
+        <div className="afs-pv">
+            <div className="afs-pv-bar">
+                <div className="afs-pv-title">
+                    <span className="afs-live-dot" />
+                    <div><strong>Live draft preview</strong><small>Updates as you type. Click anything to edit it.</small></div>
                 </div>
-                <div className="cfv-bar-right">
-                    {previewUrl && <a className="cfv-bar-btn" href={previewUrl} target="_blank" rel="noreferrer">Open saved preview</a>}
-                    <button type="button" className="cfv-bar-btn" onClick={onClose}>Close <kbd>Esc</kbd></button>
+                <div className="afs-seg" role="group" aria-label="Preview size">
+                    {Object.entries(DEVICES).map(([k, d]) => (
+                        <button type="button" key={k} className={device === k ? "is-on" : ""} onClick={() => setDevice(k)}>{d.name}</button>
+                    ))}
                 </div>
             </div>
-            <div className="cfv-stage">
-                <div className={`cfv-frame is-${device}`} style={width ? { width } : undefined}>
-                    <div className="cfv">
-                        <header className="cfv-nav"><b className="cfv-brand"><i />COE-UAS</b><nav aria-label="Site (preview)">{SITE_NAV.map((n) => <span key={n} className={n === "Facilities and Services" ? "is-on" : ""}>{n}</span>)}</nav><span className="cfv-cta">Contact us</span></header>
-                        <div className="cfv-hero"><div className="cfv-wrap"><p><span>Facilities and Services</span> {mod.title}</p></div></div>
-                        <section className="cfv-sec"><div className="cfv-wrap">
-                            <h2>{mod.title}</h2>
-                            {groups.length === 0 && <p className="cfv-sub">Nothing published yet.</p>}
-                            {groups.map(([title, items]) => <div key={title} className="cfv-group"><h3>{title}</h3><ul className="cfv-grid">{items.map(card)}</ul></div>)}
-                        </div></section>
+
+            <div className="afs-pv-scroll" ref={boxRef}>
+                <div className="afs-pv-sizer" style={{ width: width * scale, height: siteH * scale }}>
+                    <div className="afs-pv-site" data-device={device} ref={siteRef} style={{ width, transform: `scale(${scale})` }}>
+
+                        <header
+                            className={`afs-pv-hero${isFocus("hero") ? " is-focus" : ""}`}
+                            data-pv="hero"
+                            onClick={pick("hero")}
+                        >
+                            {h.image && <PvHeroBg file={h.image} />}
+                            <div className="afs-pv-hero-copy">
+                                <p className="afs-pv-eyebrow"><i />{h.eyebrow || <Empty>Small text</Empty>}</p>
+                                <h1>
+                                    {lines.length ? lines.map((l, i) => (
+                                        <span key={i} className={h.highlight && l === h.highlight ? "afs-pv-hl" : ""}>{l}</span>
+                                    )) : <Empty>Write a headline</Empty>}
+                                </h1>
+                                <p className="afs-pv-hero-lede">{h.lead || <Empty>Write the intro text</Empty>}</p>
+                                <div className="afs-pv-hero-cta">
+                                    {h.primary && h.primary.label && <span className="afs-pv-btn">{h.primary.label} →</span>}
+                                    {h.secondary && h.secondary.label && <span className="afs-pv-btn is-ghost">{h.secondary.label} →</span>}
+                                </div>
+                            </div>
+                            {stats.length > 0 && (
+                                <div className="afs-pv-glance">
+                                    <div className="afs-pv-glance-bar">
+                                        <span>At a glance</span>
+                                        {h.caption && (h.caption.place || h.caption.note) && <span><b>{h.caption.place}</b> · {h.caption.note}</span>}
+                                    </div>
+                                    <div className="afs-pv-glance-grid">
+                                        {stats.map((s, i) => (
+                                            <div key={i}>
+                                                <strong>{s.n}</strong>
+                                                <span>{s.label}</span>
+                                                {s.note && <p>{s.note}</p>}
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+                        </header>
+
+                        {navList.length > 0 && (
+                            <nav className="afs-pv-nav"><ul>{navList.map((s) => <li key={s.id} className={focus.sec === s.id ? "is-on" : ""}>{s.label || s.title}</li>)}</ul></nav>
+                        )}
+
+                        {c.sections.map((s) => {
+                            if (s.visible === false) {
+                                return (
+                                    <div className={`afs-pv-hidden${isFocus(s.id) ? " is-focus" : ""}`} key={s.id} data-pv={s.id} onClick={pick(s.id)}>
+                                        Hidden section: <b>{s.title || s.label}</b> (visitors cannot see this)
+                                    </div>
+                                );
+                            }
+                            const idx = Math.max(0, navList.findIndex((x) => x.id === s.id));
+                            return (
+                                <section
+                                    key={s.id}
+                                    data-pv={s.id}
+                                    onClick={pick(s.id)}
+                                    className={`afs-pv-sec tone-${s.tone || "dark"} type-${s.type}${isFocus(s.id) || (focus.sec === s.id && !focus.item) ? " is-focus" : ""}`}
+                                >
+                                    {body(s, idx)}
+                                </section>
+                            );
+                        })}
                     </div>
                 </div>
             </div>
@@ -566,195 +911,481 @@ function PreviewModal({ data, media, mod, onClose, previewUrl }) {
     );
 }
 
-/* -------------------------------- the page -------------------------------- */
+function PvHeroBg({ file }) {
+    const src = imgUrl(file);
+    const [bad, setBad] = useState(false);
+    useEffect(() => setBad(false), [src]);
+    if (!src || bad) return null;
+    return <div className="afs-pv-hero-bg"><img src={src} alt="" onError={() => setBad(true)} /></div>;
+}
 
-const pathInfo = (props, url) => props.view || VIEWS.find((v) => (url || "").includes(`/facilities-services/${v.route}`))?.key || "facilities";
-const modOfView = (key) => MODULES[VIEWS.find((v) => v.key === key)?.mod || "facilities"];
+/* ========================================================================
+   PAGE
+======================================================================== */
 
 export default function AdminCOEUASFacilitiesandServices() {
-    const { props, url } = usePage();
-    const live = Boolean(props.facilitiesServices?.data);
-    const dialogTitleId = useId();
-    const seed = useRef(live
-        ? { data: { facilities: [], services: [], solutions: [], courses: [], ...props.facilitiesServices.data }, catalog: props.facilitiesServices.catalog, history: props.facilitiesServices.history || [] }
-        : { data: sampleData, catalog: sampleCatalog, history: sampleHistory }).current;
+    const { props } = usePage();
+    const incoming = useMemo(
+        () => normalizeContent(clone(props.facilitiesContent || props.content || DEFAULT_CONTENT)),
+        [props.facilitiesContent, props.content]
+    );
 
-    const [saved, setSaved] = useState(() => clone(seed.data));
-    const [data, setData] = useState(() => clone(seed.data));
-    const [localHistory, setLocalHistory] = useState(seed.history);
-    const [mediaList, setMediaList] = useState(seed.catalog?.media || []);
-    const history = live ? props.facilitiesServices.history || [] : localHistory;
+    const [content, setContentState] = useState(() => clone(incoming));
+    const [saved, setSaved] = useState(() => clone(incoming));
+    const contentRef = useRef(content);
+    const past = useRef([]);
+    const future = useRef([]);
+    const lastPush = useRef(0);
 
-    const [view, setView] = useState(pathInfo(props, url));
-    const [tab, setTab] = useState("content");
-    const [focusId, setFocusId] = useState(null);
-    const [submitted, setSubmitted] = useState(false);
-    const [busy, setBusy] = useState(false);
-    const [dialog, setDialog] = useState(null);
-    const [picker, setPicker] = useState(null);
-    const [preview, setPreview] = useState(false);
+    const [focus, setFocusState] = useState({ sec: "hero", item: null, from: "editor" });
+    const [adding, setAdding] = useState(false);
+    const [saving, setSaving] = useState(false);
+    const [problems, setProblems] = useState([]);
     const [toast, setToast] = useState(null);
-    const busyRef = useRef(false);
+    const [draftOffer, setDraftOffer] = useState(null);
+    const [mobileView, setMobileView] = useState("edit");
+    const [guideHidden, setGuideHidden] = useState(() => {
+        try { return localStorage.getItem(GUIDE_KEY) === "1"; } catch { return false; }
+    });
+    const editorRef = useRef(null);
 
-    useEffect(() => { setView(pathInfo(props, url)); setTab("content"); }, [props.view, url]);
+    /* ---- load / reload from the server ---- */
+    useEffect(() => {
+        const next = clone(incoming);
+        contentRef.current = next;
+        setContentState(next);
+        setSaved(clone(next));
+        past.current = [];
+        future.current = [];
+        try {
+            const raw = localStorage.getItem(DRAFT_KEY);
+            if (raw) {
+                const d = normalizeContent(JSON.parse(raw));
+                if (!same(d, next)) setDraftOffer(d);
+                else localStorage.removeItem(DRAFT_KEY);
+            }
+        } catch { /* ignore */ }
+    }, [incoming]);
 
-    const dirty = useMemo(() => !sameJson(data, saved), [data, saved]);
-    const allErrors = useMemo(() => validate(data), [data]);
-    const errors = useMemo(() => ({ ...(props.errors || {}), ...(submitted ? allErrors : {}) }), [props.errors, submitted, allErrors]);
-    const totalErrors = Object.keys(allErrors).length;
-    const changedKeys = useMemo(() => DATA_KEYS.filter((k) => !sameJson(data[k], saved[k])), [data, saved]);
-    const changedLabels = changedKeys.map((k) => KEY_LABEL[k]);
+    const dirty = useMemo(() => !same(content, saved), [content, saved]);
 
+    /* ---- all edits go through commit() so Undo / Redo work ---- */
+    const commit = useCallback((updater) => {
+        const old = contentRef.current;
+        const next = typeof updater === "function" ? updater(old) : updater;
+        if (next === old) return;
+        const now = Date.now();
+        if (now - lastPush.current > 700) {
+            past.current.push(old);
+            if (past.current.length > 100) past.current.shift();
+        }
+        lastPush.current = now;
+        future.current = [];
+        contentRef.current = next;
+        setContentState(next);
+    }, []);
+
+    const undo = () => {
+        const prev = past.current.pop();
+        if (!prev) return;
+        future.current.push(contentRef.current);
+        contentRef.current = prev;
+        lastPush.current = 0;
+        setContentState(prev);
+    };
+    const redo = () => {
+        const nxt = future.current.pop();
+        if (!nxt) return;
+        past.current.push(contentRef.current);
+        contentRef.current = nxt;
+        lastPush.current = 0;
+        setContentState(nxt);
+    };
+
+    /* ---- remember unsaved work in this browser ---- */
+    useEffect(() => {
+        if (draftOffer) return undefined;
+        const t = setTimeout(() => {
+            try {
+                if (dirty) localStorage.setItem(DRAFT_KEY, JSON.stringify(content));
+                else localStorage.removeItem(DRAFT_KEY);
+            } catch { /* ignore */ }
+        }, 600);
+        return () => clearTimeout(t);
+    }, [content, dirty, draftOffer]);
+
+    /* warn before closing the tab with unsaved changes */
+    useEffect(() => {
+        if (!dirty) return undefined;
+        const warn = (e) => { e.preventDefault(); e.returnValue = ""; };
+        window.addEventListener("beforeunload", warn);
+        return () => window.removeEventListener("beforeunload", warn);
+    }, [dirty]);
+
+    /* toast disappears by itself */
     useEffect(() => {
         if (!toast) return undefined;
-        const t = setTimeout(() => setToast(null), 5000);
+        const t = setTimeout(() => setToast(null), 4500);
         return () => clearTimeout(t);
     }, [toast]);
 
-    /* warn before leaving with unsaved changes (moving between the four links is allowed: same page) */
+    const flash = (text, kind = "ok") => setToast({ text, kind });
+
+    /* ---- focus: which block is open ---- */
+    const setFocus = useCallback((sec, item = null, from = "editor") => setFocusState({ sec, item, from }), []);
+
+    const onPickFromPreview = useCallback((sec, item) => {
+        setFocusState({ sec, item, from: "preview" });
+        setMobileView("edit");
+    }, []);
+
     useEffect(() => {
-        const beforeUnload = (e) => { if (dirty) { e.preventDefault(); e.returnValue = ""; } };
-        window.addEventListener("beforeunload", beforeUnload);
-        const off = router.on("before", (event) => {
-            const target = event?.detail?.visit?.url?.pathname || "";
-            if (target.startsWith(`${BASE}/facilities-services`)) return undefined;
-            if (dirty && !busyRef.current && !window.confirm("You have unsaved changes. Leave this page and discard them?")) return false;
-            return undefined;
-        });
-        return () => { window.removeEventListener("beforeunload", beforeUnload); if (typeof off === "function") off(); };
-    }, [dirty]);
+        if (focus.from === "editor" || !editorRef.current || !focus.sec) return;
+        const t = setTimeout(() => {
+            const all = Array.from(editorRef.current.querySelectorAll("[data-ed], [data-ed-item]"));
+            const el = (focus.item && all.find((n) => n.dataset.edItem === `${focus.sec}::${focus.item}`))
+                || all.find((n) => n.dataset.ed === focus.sec);
+            if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+        }, 60);
+        return () => clearTimeout(t);
+    }, [focus]);
 
-    const edit = (fn) => setData((d) => { const copy = clone(d); fn(copy); return copy; });
-    const askDelete = (info) => setDialog({ type: "delete", ...info });
-    const finishBusy = () => { setBusy(false); busyRef.current = false; };
-    pickerRef.current = (opts) => setPicker(opts);
+    /* ---- editing functions ---- */
+    const patchHero = (p) => commit((o) => ({ ...o, hero: { ...o.hero, ...p } }));
+    const patchSettings = (p) => commit((o) => ({ ...o, settings: { ...o.settings, ...p } }));
+    const patchSection = (id, p) => commit((o) => ({ ...o, sections: o.sections.map((s) => (s.id === id ? { ...s, ...p } : s)) }));
+    const mapItems = (id, fn) => commit((o) => ({ ...o, sections: o.sections.map((s) => (s.id === id ? { ...s, items: fn(s.items || [], s) } : s)) }));
 
-    const addHistory = (action, label, changes = []) => setLocalHistory((h) => [{ id: Date.now(), user: "You", action, label, at: new Date().toISOString(), changes }, ...h]);
-
-    const jumpToFirstError = () => {
-        const first = Object.keys(allErrors)[0];
-        if (!first) return;
-        const p = first.split(".");
-        setView(MODULES[modOfError(first)].route); setTab("content"); setFocusId(p[1]);
-        setTimeout(() => document.querySelector(".cfs-field.has-error")?.scrollIntoView({ behavior: "smooth", block: "center" }), 200);
+    const api = {
+        patchSection,
+        setFocus,
+        patchItem: (sid, iid, p) => mapItems(sid, (items) => items.map((it) => (it.id === iid ? { ...it, ...p } : it))),
+        addItem: (sid) => {
+            const section = contentRef.current.sections.find((s) => s.id === sid);
+            const it = blankItem(section.type);
+            mapItems(sid, (items) => [...items, it]);
+            setFocus(sid, it.id, "add");
+        },
+        removeItem: (sid, iid) => { mapItems(sid, (items) => items.filter((it) => it.id !== iid)); setFocus(sid, null); },
+        moveItem: (sid, i, dir) => mapItems(sid, (items) => moveIn(items, i, dir)),
+        copyItem: (sid, i) => {
+            const copyId = newId();
+            mapItems(sid, (items) => {
+                const next = [...items];
+                next.splice(i + 1, 0, { ...clone(items[i]), id: copyId, anchor: items[i].anchor ? "" : items[i].anchor, title: `${items[i].title} (copy)` });
+                return next;
+            });
+            setFocus(sid, copyId, "add");
+        },
+        changeId: (oldId, raw) => {
+            const id = slug(raw);
+            const cur = contentRef.current;
+            if (!id) { flash("The ID cannot be empty.", "error"); return; }
+            if (cur.sections.some((s) => s.id === id && s.id !== oldId)) { flash("Another section already uses that ID.", "error"); return; }
+            commit((o) => ({
+                ...o,
+                hero: {
+                    ...o.hero,
+                    stats: (o.hero.stats || []).map((st) => (st.of === oldId ? { ...st, of: id } : st)),
+                    primary: o.hero.primary && o.hero.primary.target === oldId ? { ...o.hero.primary, target: id } : o.hero.primary,
+                },
+                sections: o.sections.map((s) => (s.id === oldId ? { ...s, id } : s)),
+            }));
+            setFocusState((f) => (f.sec === oldId ? { ...f, sec: id } : f));
+        },
     };
 
-    const save = () => {
-        if (!dirty || busy) return;
-        if (totalErrors) {
-            setSubmitted(true);
-            setToast({ tone: "error", text: `Fix ${totalErrors} field${totalErrors === 1 ? "" : "s"} before saving.` });
-            jumpToFirstError();
+    const addSection = (type) => {
+        const cur = contentRef.current;
+        const sec = blankSection(type, cur.sections);
+        commit((o) => {
+            const list = [...o.sections];
+            const last = list[list.length - 1];
+            if (type !== "cta" && last && last.type === "cta") list.splice(list.length - 1, 0, sec);
+            else list.push(sec);
+            return { ...o, sections: list };
+        });
+        setAdding(false);
+        setFocus(sec.id, null, "add");
+        flash("New section added. Change the words, then press Save.");
+    };
+
+    const moveSection = (i, dir) => commit((o) => ({ ...o, sections: moveIn(o.sections, i, dir) }));
+    const removeSection = (id) => {
+        commit((o) => ({ ...o, sections: o.sections.filter((s) => s.id !== id) }));
+        setFocus(null);
+    };
+    const copySection = (i) => {
+        const cur = contentRef.current;
+        const src = cur.sections[i];
+        const id = uniqueSectionId(`${src.id}-copy`, cur.sections);
+        commit((o) => {
+            const list = [...o.sections];
+            list.splice(i + 1, 0, {
+                ...clone(src),
+                id,
+                title: `${src.title} (copy)`,
+                label: `${src.label || src.title} (copy)`,
+                items: (src.items || []).map((it) => ({ ...clone(it), id: newId(), anchor: "" })),
+            });
+            return { ...o, sections: list };
+        });
+        setFocus(id, null, "add");
+    };
+
+    /* ---- save ---- */
+    const save = useCallback(() => {
+        const errs = validate(contentRef.current);
+        if (errs.length) {
+            setProblems(errs);
+            flash("Please fix the red items first.", "error");
             return;
         }
-        setBusy(true); busyRef.current = true;
-        const payload = Object.fromEntries(changedKeys.map((k) => [k, data[k]]));
-        const done = () => {
-            setSaved(clone(data)); setSubmitted(false);
-            if (!live) addHistory("UPDATE", changedLabels.join(", "), changedLabels.map((l) => ({ field: l, from: "Previous version", to: "Updated" })));
-            setToast({ tone: "ok", text: "Saved. Published records are now live on the website." });
-            finishBusy();
-        };
-        if (live) router.put(ENDPOINTS.save, payload, { preserveScroll: true, preserveState: true, onSuccess: done, onError: () => { finishBusy(); setSubmitted(true); setToast({ tone: "error", text: "The server rejected some values. Check the highlighted fields." }); } });
-        else setTimeout(done, 350);
-    };
+        setProblems([]);
+        setSaving(true);
+        const payload = cleanForSave(contentRef.current);
+        router.put(SAVE_URL, { content: payload }, {
+            preserveScroll: true,
+            onSuccess: () => {
+                setSaved(clone(contentRef.current));
+                try { localStorage.removeItem(DRAFT_KEY); } catch { /* ignore */ }
+                flash("Saved. Your website page now shows these changes.");
+            },
+            onError: (errors) => {
+                const text = Object.values(errors || {}).join(" ") || "We could not save. Please try again.";
+                flash(text, "error");
+            },
+            onFinish: () => setSaving(false),
+        });
+    }, []);
 
-    const confirmDelete = () => {
-        dialog.onConfirm();
-        if (!live) addHistory("DELETE", `${modOfView(view).title}: ${dialog.what}`, [{ field: "Moved to Trash", from: dialog.what, to: "(deleted)" }]);
-        setToast({ tone: "ok", text: `“${dialog.what}” moved to Trash. It leaves the website when you save.` });
-        setDialog(null);
-    };
-
-    const uploadMedia = (file) => {
-        if (live) {
-            router.post(ENDPOINTS.upload, { file }, { forceFormData: true, preserveScroll: true, preserveState: true, onSuccess: () => setToast({ tone: "ok", text: `${file.name} uploaded.` }), onError: () => setToast({ tone: "error", text: "The upload failed. Try a smaller image." }) });
-        } else {
-            setMediaList((m) => [{ id: Date.now(), name: file.name, type: "image", alt: "", size: `${(file.size / 1048576).toFixed(1)} MB`, url: URL.createObjectURL(file) }, ...m]);
-            setToast({ tone: "ok", text: `${file.name} added (sample data, not stored).` });
-        }
-    };
-
+    const saveRef = useRef(save);
+    useEffect(() => { saveRef.current = save; }, [save]);
     useEffect(() => {
-        const onKey = (e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") { e.preventDefault(); save(); } };
+        const onKey = (e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); saveRef.current(); }
+        };
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
-    });
+    }, []);
 
-    const media = live ? props.facilitiesServices.catalog?.media || mediaList : mediaList;
-    const mod = modOfView(view);
-    const current = VIEWS.find((v) => v.key === view) || VIEWS[0];
-    const tabs = [["content", mod.key === "courses" ? "Courses" : "List"], ...(mod.key === "courses" ? [["calendar", "Calendar"]] : []), ["history", "History"]];
-    const published = data[mod.key].filter((x) => isPub(mod, x)).length;
-    const ctx = { data, edit, errors, media, askDelete };
+    const discard = () => {
+        const base = clone(saved);
+        past.current.push(contentRef.current);
+        contentRef.current = base;
+        setContentState(base);
+        setProblems([]);
+        flash("Your unsaved changes were removed.");
+    };
+
+    const restoreDraft = () => {
+        commit(draftOffer);
+        setDraftOffer(null);
+        flash("Your earlier unsaved work is back.");
+    };
+    const dropDraft = () => {
+        try { localStorage.removeItem(DRAFT_KEY); } catch { /* ignore */ }
+        setDraftOffer(null);
+    };
+
+    const sections = content.sections;
+    const visibleCount = sections.filter((s) => s.visible !== false).length;
+    const toggleOpen = (id) => setFocus(focus.sec === id ? null : id, null, "editor");
+    const errorIds = new Set(problems.map((p) => p.sec));
 
     return (
-        <Ctx.Provider value={ctx}>
-            <div className="coeuas-fs">
-                <div className="cfs-heading">
+        <main className="afs-admin">
+            {/* ---------- top bar ---------- */}
+            <header className="afs-top">
+                <div className="afs-top-title">
+                    <span className="afs-eyebrow">COE-UAS / Website editor</span>
+                    <h1>Facilities &amp; Services page</h1>
+                    <div className="afs-top-status">
+                        <span className={`afs-pill ${dirty ? "is-dirty" : "is-clean"}`}>{dirty ? "Not saved yet" : "Everything is saved"}</span>
+                        <span className="afs-pill">{visibleCount} sections visible</span>
+                    </div>
+                </div>
+                <div className="afs-top-actions">
+                    <button type="button" className="afs-btn afs-btn-outline" onClick={undo} disabled={!past.current.length} title="Undo">↶ Undo</button>
+                    <button type="button" className="afs-btn afs-btn-outline" onClick={redo} disabled={!future.current.length} title="Redo">↷ Redo</button>
+                    <a className="afs-btn afs-btn-outline" href={LIVE_URL} target="_blank" rel="noreferrer">View live page ↗</a>
+                    {dirty && <button type="button" className="afs-btn afs-btn-outline" onClick={discard} disabled={saving}>Throw away changes</button>}
+                    <button type="button" className="afs-btn afs-btn-primary" onClick={save} disabled={!dirty || saving}>
+                        {saving ? "Saving..." : "Save changes"}
+                    </button>
+                </div>
+            </header>
+
+            {draftOffer && (
+                <div className="afs-banner is-info">
+                    <p><b>We found unsaved work from last time.</b> Do you want it back?</p>
                     <div>
-                        <h1>{current.title}</h1>
-                        <p>{current.text}</p>
-                        <div className="cfs-status">
-                            <span className="cfs-pill is-ok">{published} of {data[mod.key].length} published</span>
-                            {dirty && <span className="cfs-pill is-warn">Unsaved: {changedLabels.join(", ")}</span>}
-                            {totalErrors > 0 && submitted && <span className="cfs-pill is-danger">{totalErrors} to fix</span>}
-                        </div>
-                    </div>
-                    <div className="cfs-actions">
-                        <button type="button" className="cfs-btn-outline" onClick={() => setPreview(true)}><Icon name="eye" size={16} /> Preview</button>
-                        <button type="button" className="cfs-btn-dark" onClick={save} disabled={!dirty || busy}><span className="cfs-btn-icon"><Icon name="save" size={16} /></span> {busy ? "Saving..." : "Save changes"}</button>
+                        <button type="button" className="afs-btn afs-btn-primary" onClick={restoreDraft}>Yes, bring it back</button>
+                        <button type="button" className="afs-btn afs-btn-outline" onClick={dropDraft}>No, start fresh</button>
                     </div>
                 </div>
+            )}
 
-                {!live && <p className="cfs-note"><Icon name="alert" size={16} /><span>Sample data. Every control works, but nothing is stored until your controller sends the <b>facilitiesServices</b> prop.</span></p>}
-
-                <div className="cfs-tabs" role="tablist" aria-label="Facilities and Services editor">
-                    {tabs.map(([key, label]) => (
-                        <button key={key} type="button" role="tab" aria-selected={tab === key} className={tab === key ? "is-active" : ""} onClick={() => setTab(key)}>
-                            {label}{key === "history" && <span className="cfs-badge">{history.length}</span>}
-                        </button>
-                    ))}
+            {!guideHidden && (
+                <div className="afs-guide">
+                    <ol>
+                        <li><b>1</b><span>Click a block on the left to open it.</span></li>
+                        <li><b>2</b><span>Change the words. The preview on the right changes straight away.</span></li>
+                        <li><b>3</b><span>Press <em>Save changes</em> when you are happy.</span></li>
+                    </ol>
+                    <button type="button" className="afs-btn afs-btn-text" onClick={() => { setGuideHidden(true); try { localStorage.setItem(GUIDE_KEY, "1"); } catch { /* ignore */ } }}>Got it, hide this</button>
                 </div>
+            )}
 
-                {tab === "history" && <HistoryPanel history={history} />}
-                {tab === "calendar" && mod.key === "courses" && <CalendarTab openCourse={(id) => { setFocusId(id); setTab("content"); }} />}
-                {tab === "content" && <ModuleView key={mod.key} mod={mod} focusId={focusId} setFocusId={setFocusId} />}
-
-                {dirty && (
-                    <div className="cfs-savebar" role="region" aria-label="Unsaved changes">
-                        <span className="cfs-savebar-text"><i /> {changedLabels.length} area{changedLabels.length === 1 ? "" : "s"} edited, not saved</span>
-                        <div>
-                            <button type="button" className="cfs-btn-ghost" disabled={busy} onClick={() => { setData(clone(saved)); setSubmitted(false); setToast({ tone: "info", text: "Changes discarded." }); }}>Discard</button>
-                            <button type="button" className="cfs-btn-accent" disabled={busy} onClick={save}>{busy ? "Saving..." : "Save changes"}</button>
-                        </div>
+            {problems.length > 0 && (
+                <div className="afs-banner is-error" role="alert">
+                    <div>
+                        <p><b>Almost there. Please fix these first:</b></p>
+                        <ul>
+                            {problems.map((p, i) => (
+                                <li key={i}>
+                                    <button type="button" onClick={() => { setFocus(p.sec, p.item || null, "add"); setMobileView("edit"); }}>{p.text}</button>
+                                </li>
+                            ))}
+                        </ul>
                     </div>
-                )}
+                    <button type="button" className="afs-x" aria-label="Close" onClick={() => setProblems([])}>×</button>
+                </div>
+            )}
 
-                {dialog?.type === "delete" && (
-                    <div className="cfs-overlay" onMouseDown={(e) => e.target === e.currentTarget && setDialog(null)}>
-                        <div className="cfs-dialog cfs-small" role="alertdialog" aria-modal="true" aria-labelledby={dialogTitleId}>
-                            <span className="cfs-dialog-icon"><Icon name="trash" size={22} /></span>
-                            <h2 id={dialogTitleId}>Delete “{dialog.what}”?</h2>
-                            <p>It moves to Deleted content, where only the Super Admin can restore or purge it. It leaves the website when you save.</p>
-                            <div className="cfs-dialog-actions">
-                                <button type="button" className="cfs-btn-outline" onClick={() => setDialog(null)} autoFocus>Keep it</button>
-                                <button type="button" className="cfs-btn-danger" onClick={confirmDelete}><Icon name="trash" size={15} /> Move to Trash</button>
-                            </div>
-                        </div>
-                    </div>
-                )}
-
-                {picker && <MediaPicker state={picker} media={media} onClose={() => setPicker(null)} onUpload={uploadMedia} />}
-                {preview && <PreviewModal data={data} media={media} mod={mod} previewUrl={props.facilitiesServices?.previewUrl} onClose={() => setPreview(false)} />}
-
-                {toast && (
-                    <div className={`cfs-toast is-${toast.tone}`} role="status">
-                        <Icon name={toast.tone === "error" ? "alert" : "check"} size={16} /><span>{toast.text}</span>
-                        <button type="button" aria-label="Dismiss" onClick={() => setToast(null)}><Icon name="close" size={14} /></button>
-                    </div>
-                )}
+            {/* phone / small screen switch */}
+            <div className="afs-mobile-tabs" role="tablist">
+                <button type="button" className={mobileView === "edit" ? "is-on" : ""} onClick={() => setMobileView("edit")}>Edit</button>
+                <button type="button" className={mobileView === "preview" ? "is-on" : ""} onClick={() => setMobileView("preview")}>Preview</button>
             </div>
-        </Ctx.Provider>
+
+            <div className={`afs-workspace view-${mobileView}`}>
+                {/* ---------- LEFT: editor ---------- */}
+                <div className="afs-editor" ref={editorRef}>
+                    <Panel
+                        id="hero"
+                        number="★"
+                        title="Top of the page"
+                        subtitle="Headline, intro, buttons and big numbers"
+                        open={focus.sec === "hero"}
+                        onToggle={() => toggleOpen("hero")}
+                        tags={errorIds.has("hero") && <span className="afs-tag-error">Fix</span>}
+                    >
+                        <HeroEditor hero={content.hero} sections={sections} patch={patchHero} />
+                    </Panel>
+
+                    <div className="afs-divider"><span>Sections (in the order visitors see them)</span></div>
+
+                    {sections.map((s, i) => (
+                        <Panel
+                            key={s.id}
+                            id={s.id}
+                            number={pad(i)}
+                            title={s.title || "Untitled section"}
+                            subtitle={`${(LAYOUT[s.type] || LAYOUT.cards).name} · ${(s.items || []).length} ${(LAYOUT[s.type] || LAYOUT.cards).item}${(s.items || []).length === 1 ? "" : "s"}`}
+                            open={focus.sec === s.id}
+                            onToggle={() => toggleOpen(s.id)}
+                            tags={
+                                <>
+                                    {s.visible === false && <span className="afs-tag-hidden">Hidden</span>}
+                                    {errorIds.has(s.id) && <span className="afs-tag-error">Fix</span>}
+                                </>
+                            }
+                            actions={
+                                <MiniButtons
+                                    index={i}
+                                    total={sections.length}
+                                    onUp={() => moveSection(i, -1)}
+                                    onDown={() => moveSection(i, 1)}
+                                    onCopy={() => copySection(i)}
+                                    onDelete={() => removeSection(s.id)}
+                                />
+                            }
+                        >
+                            <SectionBody s={s} sections={sections} focusItem={focus.sec === s.id ? focus.item : null} api={api} />
+                        </Panel>
+                    ))}
+
+                    <div className="afs-add">
+                        {!adding ? (
+                            <button type="button" className="afs-btn afs-btn-primary afs-btn-wide" onClick={() => setAdding(true)}>+ Add a new section</button>
+                        ) : (
+                            <div className="afs-add-box">
+                                <div className="afs-block-head">
+                                    <div><h4>What kind of section do you want?</h4><p className="afs-help">Pick the one that looks closest. You can change the words afterwards.</p></div>
+                                    <button type="button" className="afs-btn afs-btn-text" onClick={() => setAdding(false)}>Cancel</button>
+                                </div>
+                                <div className="afs-layouts">
+                                    {LAYOUTS.map((l) => (
+                                        <button type="button" key={l.value} className="afs-layout" onClick={() => addSection(l.value)}>
+                                            <LayoutSketch type={l.value} />
+                                            <strong>{l.name}</strong>
+                                            <small>{l.desc}</small>
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
+                    </div>
+
+                    <div className="afs-divider"><span>Other</span></div>
+
+                    <Panel
+                        id="settings"
+                        number="⚙"
+                        title="Page settings"
+                        subtitle="Photo hints and starting over"
+                        open={focus.sec === "settings"}
+                        onToggle={() => toggleOpen("settings")}
+                    >
+                        <div className="afs-body-stack">
+                            <Toggle
+                                checked={content.settings?.showSlotHints !== false}
+                                onChange={(v) => patchSettings({ showSlotHints: v })}
+                                help="Shows the words “Photo slot” on empty picture boxes. Turn this OFF when the website goes live."
+                            >
+                                Show “Photo slot” hints
+                            </Toggle>
+                            <div className="afs-block">
+                                <h4>Start again from the original text</h4>
+                                <p className="afs-help">Puts back the text the page came with. You can still press Undo before saving.</p>
+                                <ConfirmButton className="afs-btn afs-btn-outline" yes="Yes, restore" onConfirm={() => { commit(normalizeContent(clone(DEFAULT_CONTENT))); flash("Original text restored. Press Save to keep it, or Undo to go back."); }}>
+                                    Restore original text
+                                </ConfirmButton>
+                            </div>
+                            <p className="afs-help">Tip: press <b>Ctrl + S</b> (or <b>Cmd + S</b>) to save quickly.</p>
+                        </div>
+                    </Panel>
+                </div>
+
+                {/* ---------- RIGHT: live preview ---------- */}
+                <aside className="afs-preview-col">
+                    <LivePreview content={content} focus={focus} onPick={onPickFromPreview} />
+                </aside>
+            </div>
+
+            {toast && <div className={`afs-toast is-${toast.kind}`} role="status">{toast.text}</div>}
+
+            {dirty && (
+                <div className="afs-savebar">
+                    <span><i className="afs-save-dot" />You have changes that are not saved yet.</span>
+                    <button type="button" className="afs-btn afs-btn-primary" onClick={save} disabled={saving}>{saving ? "Saving..." : "Save changes"}</button>
+                </div>
+            )}
+        </main>
     );
+}
+
+/* tiny pictures that show what each section style looks like */
+function LayoutSketch({ type }) {
+    const box = (x, y, w, h, k) => <rect key={k} x={x} y={y} width={w} height={h} rx="3" />;
+    const shapes = {
+        cards: [box(4, 6, 24, 38, 1), box(33, 6, 24, 38, 2), box(62, 6, 24, 38, 3)],
+        programme: [box(4, 6, 36, 18, 1), box(46, 6, 40, 18, 2), box(4, 30, 12, 14, 3), box(20, 30, 12, 14, 4), box(36, 30, 12, 14, 5), box(52, 30, 12, 14, 6)],
+        steps: [box(4, 14, 18, 22, 1), box(26, 14, 18, 22, 2), box(48, 14, 18, 22, 3), box(70, 14, 16, 22, 4)],
+        tiles: [box(4, 6, 24, 16, 1), box(33, 6, 24, 16, 2), box(62, 6, 24, 16, 3), box(4, 28, 24, 16, 4), box(33, 28, 24, 16, 5), box(62, 28, 24, 16, 6)],
+        list: [box(4, 8, 24, 34, 1), box(34, 8, 52, 8, 2), box(34, 21, 52, 8, 3), box(34, 34, 52, 8, 4)],
+        cta: [box(4, 10, 36, 30, 1), box(46, 10, 40, 8, 2), box(46, 21, 40, 8, 3), box(46, 32, 40, 8, 4)],
+    };
+    return <svg className="afs-sketch" viewBox="0 0 90 50" aria-hidden="true">{shapes[type]}</svg>;
 }

@@ -1,77 +1,72 @@
-import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { router, usePage } from "@inertiajs/react";
+import defaultAboutContent from "../../data/COEUAS-data/aboutContent";
+import PublicAbout from "../COE-UAS/About";
 import "../../../css/admin-COEUAS-css/admin-about.css";
 
 /* ====================================================================
-   COE-UAS ADMIN → ABOUT EDITOR                    /admin/coeuas/about/*
+   COE-UAS ADMIN → ABOUT EDITOR                         /admin/coeuas/about
+   Place at: resources/js/Pages/admin-COEUAS/AdminCOEUASAbout.jsx
+   CSS at:   resources/css/admin-COEUAS-css/admin-about.css
 
-   Site map 1.3 (COE-UAS workspace → "About"), one editor for all five modules:
-     1  About COE-UAS (background, vision, mission, values) → page_sections (text, list)
-     2  History and Milestones (2013 - 2026)                  → timeline_events
-     3  Organisation and Leadership (org chart)               → org_chart_nodes (tree) + members
-     4  Strategy and Development                              → strategy_items (4 areas)
-     5  Awards and Recognition                                → awards (centre / member)
-   Common screens from the document: edit, preview, publish / unpublish, schedule,
-   reorder, delete to Trash, History tab (audit_logs for this record).
-   Media is always chosen from media_assets (never stored inside the content).
-   Members are chosen from the members table (never typed in by hand).
+   Layout: [ parts rail ] [ editor forms ] [ LIVE DRAFT PREVIEW (right) ]
 
-   SAMPLE DATA: the page works today (changes stay on screen only). Return an Inertia
-   prop named `about` and it switches to LIVE mode:
+   The editor works on EXACTLY the same content object as the public About
+   page (resources/js/data/COEUAS-data/aboutContent.js):
+
+     hero      eyebrow, titleLines, highlight, lede, primary, secondary, file,
+               caption, stats (at a glance)
+     ticker    scrolling words under the menu
+     sections  id, nav, eyebrow, title, lede, tone, visible, blocks[]
+               blocks: split · stats · cards · tabs · timeline · org · tags ·
+               people · gallery · cta   (each with its own fields and items)
+     footer, mediaBase, showSlotHints
+
+   Live preview (right side):
+     - renders the REAL public About page with your current, unsaved edits
+     - updates as you type (deferred, so typing never lags)
+     - follows what you edit: pick a section on the left and the preview
+       scrolls to it (switch "Follow" off to scroll freely)
+     - Desktop / Tablet / Mobile widths, scaled to fit the pane
+     - links are switched off inside it
+     - below 1100px wide it becomes a full-screen overlay
+
+   What an admin can do:
+     Add      sections, blocks and items
+     Update   every text, link and image file name
+     Hide     any section, block or item (visible: false), kept in the data
+     Delete   sections, blocks and items (moved to Trash on the server)
+     Reorder  sections, blocks, items and list lines with the arrow buttons
+
+   SAMPLE MODE: without props the page loads aboutContent.js and keeps changes
+   on screen only. Return an Inertia prop named `about` for LIVE mode:
 
    Inertia::render('admin-COEUAS/AdminCOEUASAbout', [
-       'section' => 'overview',   // optional: overview | history | organisation | strategy | awards
+       'section' => 'history',            // optional: a section id to open first
        'about' => [
-           'content' => [...],    // same shape as `sampleContent` below
-           'meta'    => [...],    // status, publishedAt, scheduledAt, hasUnpublishedChanges, updatedBy, updatedAt
-           'catalog' => ['media' => [], 'members' => []],
-           'history' => [...],    // audit_logs rows for these records
-           'previewUrl' => 'https://...',   // optional signed preview link of the public About page
+           'content' => [...],            // same shape as aboutContent.js
+           'meta'    => [...],            // status, publishedAt, scheduledAt,
+                                          // hasUnpublishedChanges, updatedBy, updatedAt
+           'files'   => ['hero.jpg'],     // optional: file names for suggestions
+           'history' => [...],            // audit_logs rows for this page
+           'previewUrl' => 'https://...', // optional signed preview link
        ],
+       'uploaded' => null,                // after an upload: the stored file name
    ]);
 
-   Map the five sidebar routes (/admin/coeuas/about/overview, /history, /organisation,
-   /strategy, /awards) to this same component. LIVE mode requests are in ENDPOINTS.
-   The controller must write audit_logs and soft-delete (deleted_at) removed records.
+   Upload: save the file in public/images/coe-uas/about/ and flash the stored
+   name back as the `uploaded` prop. LIVE requests are in ENDPOINTS. The
+   controller must write audit_logs and soft-delete removed records.
 ==================================================================== */
 
 const BASE = "/admin/coeuas"; // keep in sync with coeuasRoutes.js
 const ENDPOINTS = {
-    save: `${BASE}/about`, // PUT   { content }          save as draft
-    publish: `${BASE}/about/publish`, // POST  { content }          save + publish now
-    schedule: `${BASE}/about/schedule`, // POST  { content, at }      save + publish later
+    save: `${BASE}/about`, // PUT   { content }        save as draft
+    publish: `${BASE}/about/publish`, // POST  { content }        save + publish now
+    schedule: `${BASE}/about/schedule`, // POST  { content, at }    save + publish later
     unpublish: `${BASE}/about/unpublish`, // POST
     upload: `${BASE}/media/upload`, // POST  multipart { file }
 };
-
-const SECTIONS = [
-    { key: "overview", route: "overview", label: "About COE-UAS", hint: "Background, vision, mission" },
-    { key: "history", route: "history", label: "History and Milestones", hint: "Timeline, 2013 - 2026" },
-    { key: "organisation", route: "organisation", label: "Organisation and Leadership", hint: "Org chart" },
-    { key: "strategy", route: "strategy", label: "Strategy and Development", hint: "Four strategic areas" },
-    { key: "awards", route: "awards", label: "Awards and Recognition", hint: "Centre and member awards" },
-];
-
-/* enums from the ERD */
-const STRATEGY_AREAS = [
-    { value: "rnd", label: "Research and development" },
-    { value: "industry", label: "Industry engagement" },
-    { value: "training", label: "Training and capacity building" },
-    { value: "facilities_future", label: "Future facilities" },
-];
-const AWARD_SCOPES = [
-    { value: "centre", label: "Centre" },
-    { value: "member", label: "Member" },
-];
-const AWARD_TYPES = [
-    { value: "award", label: "Award" },
-    { value: "accreditation", label: "Accreditation" },
-    { value: "certification", label: "Certification" },
-];
-
-const YEAR_MIN = 2013;
-const YEAR_MAX = new Date().getFullYear();
-const LIMITS = { values: 8 };
 
 const MIN = 60 * 1000;
 const NOW = Date.now();
@@ -79,103 +74,45 @@ const minsAgo = (m) => new Date(NOW - m * MIN).toISOString();
 let counter = 0;
 const uid = () => `n${Date.now().toString(36)}${(counter += 1)}`;
 
-/* ------------------------------ sample data ------------------------------ */
+const SLUG = /^[a-z0-9][a-z0-9-]*$/;
+const LINK = /^(\/|https?:|mailto:|tel:|#)/;
+const LINK_MSG = "Start with / for a page, # for a section, or https:// for a website.";
 
-const sampleContent = {
-    overview: {
-        visible: true,
-        background:
-            "The Centre of Excellence for Unmanned Aerial Systems (COE-UAS) brings together researchers, engineers and students to develop and apply unmanned aerial technology for national needs.",
-        vision: "To be a leading regional centre for unmanned aerial systems research, innovation and training.",
-        mission:
-            "To carry out research with real impact, work closely with industry and agencies, and train the next generation of UAS specialists.",
-        values: [
-            { id: "v1", text: "Research that solves real problems" },
-            { id: "v2", text: "Safety and responsibility in every operation" },
-            { id: "v3", text: "Open collaboration with industry, government and academia" },
-        ],
-        mediaId: 2,
-    },
-    history: {
-        visible: true,
-        intro: "From a small research group to a national centre of excellence.",
-        events: [
-            { id: "h1", year: 2013, title: "Centre established", description: "COE-UAS is set up with its first research group and test facility.", isMajor: true, mediaId: null },
-            { id: "h2", year: 2016, title: "First industry collaboration", description: "", isMajor: false, mediaId: null },
-            { id: "h3", year: 2020, title: "Training programme launched", description: "Drone pilot and industry courses open to the public.", isMajor: true, mediaId: 3 },
-            { id: "h4", year: 2025, title: "Featured in the Perlis Airspace Sandbox", description: "", isMajor: true, mediaId: null },
-        ],
-    },
-    organisation: {
-        visible: true,
-        intro: "The people who lead and manage the centre.",
-        nodes: [
-            { id: "o1", parentId: null, memberId: 1, positionTitle: "Director", periodStart: 2022, periodEnd: "", isCurrent: true },
-            { id: "o2", parentId: "o1", memberId: 2, positionTitle: "Deputy Director (Research)", periodStart: 2023, periodEnd: "", isCurrent: true },
-            { id: "o3", parentId: "o1", memberId: 3, positionTitle: "Deputy Director (Industry and Training)", periodStart: 2023, periodEnd: "", isCurrent: true },
-            { id: "o4", parentId: null, memberId: 4, positionTitle: "Director", periodStart: 2013, periodEnd: 2021, isCurrent: false },
-        ],
-    },
-    strategy: {
-        visible: true,
-        intro: "Where the centre is heading and how it plans to get there.",
-        items: [
-            { id: "s1", area: "rnd", title: "Grow core research groups", description: "Strengthen platforms, autonomy and sensing research." },
-            { id: "s2", area: "rnd", title: "Increase high-impact publications", description: "" },
-            { id: "s3", area: "industry", title: "Industry solutions and case studies", description: "Turn research into services for survey, agriculture and security." },
-            { id: "s4", area: "training", title: "Expand training and certification", description: "" },
-            { id: "s5", area: "facilities_future", title: "Dedicated flight test hangar", description: "Planned facility for indoor and outdoor testing." },
-        ],
-    },
-    awards: {
-        visible: true,
-        intro: "Recognition earned by the centre and its members.",
-        items: [
-            { id: "a1", title: "Excellence in Research Innovation", awardingBody: "National Innovation Council", year: 2022, scope: "centre", type: "award", memberId: null, mediaId: null, description: "" },
-            { id: "a2", title: "Accredited Training Provider", awardingBody: "Civil Aviation Authority of Malaysia", year: 2024, scope: "centre", type: "accreditation", memberId: null, mediaId: null, description: "Approved to deliver drone pilot courses." },
-            { id: "a3", title: "Best Paper Award", awardingBody: "International UAS Conference", year: 2023, scope: "member", type: "award", memberId: 2, mediaId: null, description: "" },
-        ],
-    },
-    seo: {
-        title: "About COE-UAS",
-        description: "Background, history, leadership, strategy and awards of the Centre of Excellence for Unmanned Aerial Systems.",
-        mediaId: 2,
-    },
-};
-
-const sampleMeta = {
-    status: "published",
-    publishedAt: minsAgo(60 * 26),
-    scheduledAt: null,
-    hasUnpublishedChanges: false,
-    updatedBy: "Aisyah Rahman",
-    updatedAt: minsAgo(60 * 26),
-};
-
-const sampleCatalog = {
-    media: [
-        { id: 1, name: "coe-uas-logo.png", type: "image", alt: "COE-UAS logo", size: "0.1 MB", url: null },
-        { id: 2, name: "centre-hangar.jpg", type: "image", alt: "Centre test hangar", size: "1.6 MB", url: null },
-        { id: 3, name: "training-session.jpg", type: "image", alt: "Drone training session", size: "1.1 MB", url: null },
-    ],
-    members: [
-        { id: 1, name: "Prof. Dr. Ahmad Zaki", designation: "Professor" },
-        { id: 2, name: "Dr. Nurul Huda", designation: "Senior Lecturer" },
-        { id: 3, name: "Ir. Dr. Faizal Karim", designation: "Associate Professor" },
-        { id: 4, name: "Prof. Dr. Rohana Salleh", designation: "Professor" },
-    ],
-};
-
-const sampleHistory = [
-    { id: 3, user: "Aisyah Rahman", action: "PUBLISH", label: "About COE-UAS", at: minsAgo(60 * 26), changes: [{ field: "History and Milestones", from: "Previous version", to: "Updated" }] },
-    { id: 2, user: "Aisyah Rahman", action: "UPDATE", label: "History and Milestones", at: minsAgo(60 * 27), changes: [] },
-    { id: 1, user: "Hafiz Roslan", action: "CREATE", label: "Awards and Recognition", at: minsAgo(60 * 24 * 6), changes: [] },
+const TONES = [
+    { value: "light", label: "Light (white)" },
+    { value: "dark", label: "Dark (black)" },
+    { value: "navy", label: "Navy" },
+    { value: "blue", label: "Blue" },
 ];
 
-/* ------------------------------- helpers -------------------------------- */
+const DEVICES = [
+    { key: "desktop", label: "Desktop", w: 1280 },
+    { key: "tablet", label: "Tablet", w: 820 },
+    { key: "mobile", label: "Mobile", w: 390 },
+];
+
+/* ------------------------------ helpers -------------------------------- */
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
 const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const plain = (t = "") => String(t).replace(/\*/g, "");
+const toNum = (v) => (v === "" || v === null || v === undefined ? "" : Number(v));
+
+const getIn = (obj, path) => path.reduce((o, k) => (o === null || o === undefined ? undefined : o[k]), obj);
+function setIn(obj, path, value) {
+    let o = obj;
+    for (let i = 0; i < path.length - 1; i += 1) {
+        if (o[path[i]] === null || o[path[i]] === undefined || typeof o[path[i]] !== "object") o[path[i]] = {};
+        o = o[path[i]];
+    }
+    o[path[path.length - 1]] = value;
+}
+
+const move = (list, from, to) => {
+    if (!Array.isArray(list) || to < 0 || to >= list.length) return;
+    const [item] = list.splice(from, 1);
+    list.splice(to, 0, item);
+};
 
 function timeAgo(iso) {
     if (!iso) return "";
@@ -188,82 +125,240 @@ function timeAgo(iso) {
     return `${days} day${days === 1 ? "" : "s"} ago`;
 }
 
-function formatDate(iso, withTime = true) {
+function formatDate(iso) {
     if (!iso) return "";
-    const d = new Date(iso.length === 10 ? `${iso}T00:00:00` : iso);
+    const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return "";
-    const date = d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
-    return withTime && iso.length > 10 ? `${date}, ${d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}` : date;
+    return `${d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}, ${d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`;
 }
 
-const move = (list, from, to) => {
-    if (to < 0 || to >= list.length) return;
-    const [item] = list.splice(from, 1);
-    list.splice(to, 0, item);
-};
-
-const labelOf = (list, value) => list.find((o) => o.value === value)?.label || value;
-const toYear = (v) => (v === "" || v === null || v === undefined ? "" : Number(v));
-const pad2 = (n) => String(n).padStart(2, "0");
-const initialsOf = (name = "") => name.split(" ").filter((w) => /^[A-Za-z]/.test(w) && !/\.$/.test(w)).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "?";
-
-/* org chart helpers (the ERD stores parent_id; array order is sort_order) */
-const parentOf = (nodes, n) => (n.parentId && nodes.some((x) => x.id === n.parentId) ? n.parentId : null);
-function flattenTree(nodes) {
-    const out = [];
-    const walk = (pid, depth) =>
-        nodes.filter((n) => parentOf(nodes, n) === pid).forEach((n) => {
-            out.push({ node: n, depth });
-            walk(n.id, depth + 1);
-        });
-    walk(null, 0);
+/* same merge the public page does, so the form always holds the full shape */
+function normalize(content) {
+    const c = clone(content || {});
+    const d = clone(defaultAboutContent);
+    const out = { ...d, ...c, hero: { ...d.hero, ...(c.hero || {}) } };
+    out.hero.titleLines = Array.isArray(out.hero.titleLines) ? out.hero.titleLines : [];
+    out.hero.stats = Array.isArray(out.hero.stats) ? out.hero.stats : [];
+    out.ticker = Array.isArray(out.ticker) ? out.ticker : [];
+    out.sections = (Array.isArray(out.sections) ? out.sections : []).map((s) => ({ ...s, blocks: Array.isArray(s.blocks) ? s.blocks : [] }));
     return out;
 }
-function descendantsOf(nodes, id) {
-    const found = new Set();
-    const walk = (pid) => nodes.filter((n) => n.parentId === pid).forEach((n) => { found.add(n.id); walk(n.id); });
-    walk(id);
+
+function collectFiles(node, found = new Set()) {
+    if (Array.isArray(node)) node.forEach((x) => collectFiles(x, found));
+    else if (node && typeof node === "object") {
+        Object.entries(node).forEach(([k, v]) => {
+            if (k === "file" && typeof v === "string" && v && !/^(https?:|\/)/.test(v)) found.add(v);
+            else collectFiles(v, found);
+        });
+    }
     return found;
 }
 
+/* ------------------------- field and block specs -------------------------
+   One small description per block type. The forms are drawn from these, so
+   adding a block type in About.jsx = adding one entry here.
+   field: { key, label, type: text|textarea|number|select|bool|list|file,
+            req, link, wide, drop, rows, options, number, noun, multiline }
+   list : { key, label, noun, summary(item), fields[], make(), max? }       */
+
+const text = (key, label, o = {}) => ({ key, label, type: "text", ...o });
+const area = (key, label, o = {}) => ({ key, label, type: "textarea", ...o });
+const lines = (key, label, noun, o = {}) => ({ key, label, type: "list", noun, ...o });
+
+const BLOCKS = {
+    split: {
+        label: "Text and image",
+        help: "Paragraphs on one side, a photo on the other. Clear the image file to show text only.",
+        fields: [
+            text("title", "Heading (optional)", { wide: true }),
+            lines("paragraphs", "Paragraphs", "paragraph", { multiline: true }),
+            lines("points", "Highlights (small chips)", "highlight"),
+            { key: "file", label: "Image file", type: "file", drop: true },
+            text("alt", "Image description"),
+            { key: "reverse", label: "Put the image on the left", type: "bool" },
+        ],
+        lists: [],
+        make: () => ({ paragraphs: [""], points: [], alt: "" }),
+    },
+    stats: {
+        label: "Numbers",
+        help: "A row of figures. Turn on “as written” for years so they do not count up.",
+        fields: [],
+        lists: [{
+            key: "items", label: "Numbers", noun: "number", summary: (it) => `${it.n ?? ""}${it.suffix || ""} ${it.label || ""}`.trim(),
+            fields: [text("label", "Label", { req: true }), { key: "n", label: "Number", type: "number", req: true }, text("suffix", "After the number (for example +)"), text("unit", "Unit"), { key: "plain", label: "Show as written (no count-up)", type: "bool" }],
+            make: () => ({ id: uid(), label: "", n: "", suffix: "", unit: "" }),
+        }],
+        make: () => ({ items: [{ id: uid(), label: "", n: "", suffix: "", unit: "" }] }),
+    },
+    cards: {
+        label: "Cards",
+        help: "A row of cards. A card with a link becomes clickable.",
+        fields: [{ key: "cols", label: "Cards per row", type: "select", number: true, options: [1, 2, 3, 4].map((n) => ({ value: n, label: String(n) })) }],
+        lists: [{
+            key: "items", label: "Cards", noun: "card", summary: (it) => it.title,
+            fields: [
+                text("tag", "Small label"), text("title", "Title", { req: true }),
+                area("text", "Text", { rows: 2 }), lines("list", "Bullet list (optional)", "bullet"),
+                text("href", "Link (optional)", { link: true }), text("linkLabel", "Link text"), { key: "file", label: "Image file (optional)", type: "file" },
+            ],
+            make: () => ({ id: uid(), tag: "", title: "", text: "" }),
+        }],
+        make: () => ({ cols: 3, items: [{ id: uid(), tag: "", title: "", text: "" }] }),
+    },
+    tabs: {
+        label: "Tabs",
+        help: "One tab per topic. Each tab has a title, text, bullet points and an optional link.",
+        fields: [],
+        lists: [{
+            key: "items", label: "Tabs", noun: "tab", summary: (it) => it.tab,
+            fields: [
+                text("tab", "Tab name", { req: true }), text("title", "Title", { req: true }),
+                area("text", "Text", { rows: 2 }), lines("points", "Bullet points", "point"),
+                text("href", "Link (optional)", { link: true }), text("linkLabel", "Link text"),
+            ],
+            make: () => ({ id: uid(), tab: "", title: "", text: "", points: [] }),
+        }],
+        make: () => ({ items: [{ id: uid(), tab: "", title: "", text: "", points: [] }] }),
+    },
+    timeline: {
+        label: "Timeline",
+        help: "Milestones in order, oldest first. Mark the one happening now.",
+        fields: [],
+        lists: [{
+            key: "items", label: "Milestones", noun: "milestone", summary: (it) => `${it.year || ""} ${it.title || ""}`.trim(),
+            fields: [text("year", "Year or label", { req: true }), text("title", "Title", { req: true }), area("text", "Text", { rows: 2 }), { key: "current", label: "Happening now", type: "bool" }],
+            make: () => ({ id: uid(), year: "", title: "", text: "" }),
+        }],
+        make: () => ({ items: [{ id: uid(), year: "", title: "", text: "" }] }),
+    },
+    org: {
+        label: "Organisation chart",
+        help: "A top box with groups underneath, plus buttons to related pages.",
+        fields: [text("rootLabel", "Small label"), text("root", "Top box title", { req: true }), area("rootText", "Top box text", { rows: 2 }), text("note", "Note under the top box", { wide: true })],
+        lists: [
+            {
+                key: "nodes", label: "Groups", noun: "group", summary: (it) => it.title,
+                fields: [text("title", "Title", { req: true }), area("text", "Text", { rows: 2 })],
+                make: () => ({ id: uid(), title: "", text: "" }),
+            },
+            {
+                key: "links", label: "Buttons", noun: "button", summary: (it) => it.label,
+                fields: [text("label", "Button text", { req: true }), text("href", "Link", { req: true, link: true })],
+                make: () => ({ id: uid(), label: "", href: "" }),
+            },
+        ],
+        make: () => ({ root: "", rootLabel: "", rootText: "", nodes: [{ id: uid(), title: "", text: "" }], links: [] }),
+    },
+    tags: {
+        label: "Tags",
+        help: "A row of short words.",
+        fields: [text("title", "Heading (optional)", { wide: true }), lines("items", "Tags", "tag", { req: true })],
+        lists: [],
+        make: () => ({ title: "", items: [""] }),
+    },
+    people: {
+        label: "People",
+        help: "Photo cards for people. Add a link to open a profile.",
+        fields: [text("title", "Heading (optional)", { wide: true })],
+        lists: [{
+            key: "items", label: "People", noun: "person", summary: (it) => it.name,
+            fields: [text("name", "Name", { req: true }), text("role", "Role"), { key: "file", label: "Photo file", type: "file" }, text("href", "Profile link (optional)", { link: true })],
+            make: () => ({ id: uid(), name: "", role: "", file: "" }),
+        }],
+        make: () => ({ title: "", items: [{ id: uid(), name: "", role: "", file: "" }] }),
+    },
+    gallery: {
+        label: "Photo gallery",
+        help: "A grid of photos.",
+        fields: [],
+        lists: [{
+            key: "items", label: "Photos", noun: "photo", summary: (it) => it.alt || it.file,
+            fields: [{ key: "file", label: "Image file", type: "file", req: true }, text("alt", "Image description")],
+            make: () => ({ id: uid(), file: "", alt: "" }),
+        }],
+        make: () => ({ items: [{ id: uid(), file: "", alt: "" }] }),
+    },
+    cta: {
+        label: "Call to action bar",
+        help: "One sentence and one button.",
+        fields: [area("text", "Sentence", { req: true, rows: 2 }), text("label", "Button text", { req: true }), text("href", "Button link", { req: true, link: true })],
+        lists: [],
+        make: () => ({ text: "", label: "", href: "" }),
+    },
+};
+
+const blockHint = (b) => {
+    const t = b.title || b.root || b.text || (b.paragraphs || [])[0] || "";
+    const n = ["items", "nodes"].map((k) => (Array.isArray(b[k]) ? b[k].length : 0)).find(Boolean) || 0;
+    return [t && String(t).slice(0, 70), n ? `${n} item${n === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
+};
+
+const HERO_STATS = {
+    key: "stats", label: "At a glance (numbers under the hero)", noun: "number", max: 6,
+    summary: (it) => `${it.n ?? ""} ${it.label || ""}`.trim(),
+    fields: [text("label", "Label", { req: true }), { key: "n", label: "Number", type: "number", req: true }, text("note", "Short note", { wide: true }), { key: "plain", label: "Show as written (no count-up), good for years", type: "bool" }],
+    make: () => ({ id: uid(), label: "", n: "", note: "" }),
+};
+
 /* ------------------------------ validation ------------------------------- */
+
+function checkFields(e, fields, obj, base) {
+    fields.forEach((f) => {
+        const v = obj ? obj[f.key] : undefined;
+        const k = `${base}.${f.key}`;
+        if (f.type === "list") {
+            const arr = Array.isArray(v) ? v : [];
+            if (f.req && !arr.some((x) => String(x).trim())) e[k] = "Add at least one.";
+            else if (arr.some((x) => !String(x).trim())) e[k] = "Fill in or remove the empty lines.";
+            return;
+        }
+        if (f.type === "bool" || f.type === "select") return;
+        const s = String(v ?? "").trim();
+        if (f.req && !s) e[k] = "Fill this in.";
+        else if (f.link && s && !LINK.test(s)) e[k] = LINK_MSG;
+    });
+}
 
 function validate(f) {
     const e = {};
-    const need = (key, value, msg) => { if (!String(value ?? "").trim()) e[key] = msg; };
-    const yearOk = (y) => Number.isInteger(y) && y >= YEAR_MIN && y <= YEAR_MAX;
+    const h = f.hero || {};
+    const titleLines = (h.titleLines || []).filter((l) => String(l).trim());
+    const ids = f.sections.map((s) => s.id);
 
-    need("overview.background", f.overview.background, "Write the background of the centre.");
-    need("overview.vision", f.overview.vision, "Write the vision.");
-    need("overview.mission", f.overview.mission, "Write the mission.");
-    f.overview.values.forEach((v) => need(`overview.val.${v.id}`, v.text, "Write the value or remove it."));
+    if (!titleLines.length) e["hero.titleLines"] = "Add at least one title line.";
+    else if ((h.titleLines || []).some((l) => !String(l).trim())) e["hero.titleLines"] = "Fill in or remove the empty lines.";
+    if (h.highlight && !(h.titleLines || []).includes(h.highlight)) e["hero.highlight"] = "Choose one of the title lines, or none.";
+    if (h.primary) {
+        if (!String(h.primary.label || "").trim()) e["hero.primary.label"] = "Add the button text.";
+        if (!ids.includes(h.primary.target)) e["hero.primary.target"] = "Choose a section that exists.";
+    }
+    if (h.secondary) {
+        if (!String(h.secondary.label || "").trim()) e["hero.secondary.label"] = "Add the button text.";
+        if (!LINK.test(String(h.secondary.href || "").trim())) e["hero.secondary.href"] = LINK_MSG;
+    }
+    (h.stats || []).forEach((s, i) => checkFields(e, HERO_STATS.fields, s, `hero.stats.${s.id ?? i}`));
+    if ((f.ticker || []).some((t) => !String(t).trim())) e.ticker = "Fill in or remove the empty lines.";
+    if (f.mediaBase && !String(f.mediaBase).endsWith("/")) e["footer.mediaBase"] = "End the folder with a slash, for example /images/coe-uas/about/.";
 
-    f.history.events.forEach((ev) => {
-        need(`history.${ev.id}.title`, ev.title, "Give the milestone a title.");
-        if (!yearOk(Number(ev.year))) e[`history.${ev.id}.year`] = `Use a year from ${YEAR_MIN} to ${YEAR_MAX}.`;
+    const seen = new Set();
+    f.sections.forEach((s) => {
+        const b = `sec.${s.id}`;
+        if (!SLUG.test(s.id)) e[`${b}.id`] = "Use lowercase letters, numbers and hyphens only.";
+        else if (seen.has(s.id)) e[`${b}.id`] = "Another section already uses this id.";
+        seen.add(s.id);
+        if (!String(s.title || "").trim()) e[`${b}.title`] = "Give the section a title.";
+        s.blocks.forEach((blk, bi) => {
+            const spec = BLOCKS[blk.type];
+            if (!spec) return;
+            const base = `${b}.${blk.id ?? `blk-${bi}`}`;
+            checkFields(e, spec.fields, blk, base);
+            spec.lists.forEach((l) => (blk[l.key] || []).forEach((it, ii) => checkFields(e, l.fields, it, `${base}.${l.key}.${it.id ?? ii}`)));
+        });
     });
-
-    f.organisation.nodes.forEach((n) => {
-        need(`organisation.${n.id}.position`, n.positionTitle, "Add the position title.");
-        if (n.periodStart !== "" && n.periodEnd !== "" && Number(n.periodEnd) < Number(n.periodStart)) e[`organisation.${n.id}.end`] = "The end year is before the start year.";
-    });
-
-    f.strategy.items.forEach((s) => need(`strategy.${s.id}.title`, s.title, "Give the item a title."));
-
-    f.awards.items.forEach((a) => {
-        need(`awards.${a.id}.title`, a.title, "Give the award a title.");
-        need(`awards.${a.id}.body`, a.awardingBody, "Add the awarding body.");
-        if (!Number.isInteger(Number(a.year)) || Number(a.year) < 1990 || Number(a.year) > YEAR_MAX + 1) e[`awards.${a.id}.year`] = "Enter a valid year.";
-        if (a.scope === "member" && !a.memberId) e[`awards.${a.id}.member`] = "Choose the member who received it.";
-    });
-
-    if ((f.seo.title || "").length > 70) e["seo.title"] = "Keep the title under 70 characters.";
-    if ((f.seo.description || "").length > 160) e["seo.description"] = "Keep the description under 160 characters.";
-    need("seo.title", f.seo.title, "Add a page title.");
     return e;
 }
-
-const sectionOfKey = (key) => key.split(".")[0];
 
 /* -------------------------------- icons ---------------------------------- */
 
@@ -274,6 +369,7 @@ function Icon({ name, size = 18 }) {
         up: <path d="m6 14 6-6 6 6" />,
         down: <path d="m6 10 6 6 6-6" />,
         eye: (<><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></>),
+        eyeoff: (<><path d="M2 12s4-7 10-7c2 0 3.8.7 5.3 1.7M22 12s-4 7-10 7c-2 0-3.8-.7-5.3-1.7" /><path d="M4 4l16 16" /></>),
         save: (<><path d="M5 3h11l4 4v14H5z" /><path d="M8 3v6h8M8 21v-7h8v7" /></>),
         upload: <path d="M12 16V4m0 0-4 4m4-4 4 4M4 20h16" />,
         clock: (<><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>),
@@ -284,14 +380,13 @@ function Icon({ name, size = 18 }) {
         close: <path d="M18 6 6 18M6 6l12 12" />,
         image: (<><rect x="3" y="3" width="18" height="18" rx="2" /><circle cx="8.5" cy="8.5" r="1.5" /><path d="m21 15-5-5L5 21" /></>),
         external: (<><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /><path d="M15 3h6v6M10 14 21 3" /></>),
-        corner: <path d="M5 4v8a3 3 0 0 0 3 3h11m-4-4 4 4-4 4" />,
-        star: <path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z" />,
-        sort: <path d="M7 4v16m0 0-3-3m3 3 3-3M17 20V4m0 0-3 3m3-3 3 3" />,
+        desktop: (<><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /></>),
+        tablet: (<><rect x="5" y="3" width="14" height="18" rx="2" /><path d="M11 18h2" /></>),
+        mobile: (<><rect x="7" y="2" width="10" height="20" rx="2" /><path d="M11 18h2" /></>),
+        target: (<><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" /></>),
     }[name];
     return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            {p}
-        </svg>
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{p}</svg>
     );
 }
 
@@ -300,65 +395,7 @@ function Icon({ name, size = 18 }) {
 const Ctx = createContext(null);
 const useCtx = () => useContext(Ctx);
 
-function Field({ label, errorKey, value, onChange, textarea, max, hint, placeholder, type = "text", rows = 3, min, maxValue }) {
-    const { errors } = useCtx();
-    const errId = useId();
-    const error = errorKey ? errors[errorKey] : null;
-    const Tag = textarea ? "textarea" : "input";
-    return (
-        <label className={`ca-field ${error ? "has-error" : ""}`}>
-            <span className="ca-field-top">
-                <span>{label}</span>
-                {max && <small className={(value || "").length > max ? "is-over" : ""}>{(value || "").length}/{max}</small>}
-            </span>
-            <Tag
-                className="ca-input"
-                type={textarea ? undefined : type}
-                rows={textarea ? rows : undefined}
-                min={type === "number" ? min : undefined}
-                max={type === "number" ? maxValue : undefined}
-                value={value ?? ""}
-                placeholder={placeholder}
-                aria-invalid={error ? "true" : undefined}
-                aria-describedby={error ? errId : undefined}
-                onChange={(e) => onChange(e.target.value)}
-            />
-            {hint && !error && <em className="ca-hint">{hint}</em>}
-            {error && <em className="ca-error" id={errId}><Icon name="alert" size={13} /> {error}</em>}
-        </label>
-    );
-}
-
-function Select({ label, value, options, onChange, errorKey, empty }) {
-    const { errors } = useCtx();
-    const error = errorKey ? errors[errorKey] : null;
-    return (
-        <label className={`ca-field ${error ? "has-error" : ""}`}>
-            <span className="ca-field-top"><span>{label}</span></span>
-            <select className="ca-input" value={value ?? ""} onChange={(e) => onChange(e.target.value)}>
-                {empty && <option value="">{empty}</option>}
-                {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </select>
-            {error && <em className="ca-error"><Icon name="alert" size={13} /> {error}</em>}
-        </label>
-    );
-}
-
-function MemberSelect({ label, value, onChange, errorKey, empty = "Not linked to a member" }) {
-    const { members } = useCtx();
-    return (
-        <Select
-            label={label}
-            value={value ?? ""}
-            errorKey={errorKey}
-            empty={empty}
-            options={members.map((m) => ({ value: String(m.id), label: m.name }))}
-            onChange={(v) => onChange(v ? Number(v) : null)}
-        />
-    );
-}
-
-function VisibleToggle({ checked, onChange, label }) {
+function Toggle({ checked, onChange, label }) {
     return (
         <label className="ca-switch">
             <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
@@ -378,318 +415,333 @@ function Mover({ index, count, onMove, onDelete, deleteLabel }) {
     );
 }
 
-function SectionHead({ title, text, visible, onVisible }) {
+function PanelHead({ title, text: sub, children }) {
     return (
         <div className="ca-panel-head">
-            <div>
-                <h2>{title}</h2>
-                <p>{text}</p>
-            </div>
-            <VisibleToggle checked={visible} onChange={onVisible} label={visible ? "Shown on the page" : "Hidden from the page"} />
+            <div><h2>{title}</h2><p>{sub}</p></div>
+            {children}
         </div>
     );
 }
 
-function MediaSlot({ label, mediaId, onPick, onClear }) {
-    const { media } = useCtx();
-    const item = media.find((m) => m.id === mediaId);
+const Err = ({ id, error }) => (error ? <em className="ca-error" id={id}><Icon name="alert" size={13} /> {error}</em> : null);
+
+/* a list of plain lines (paragraphs, bullets, tags, ticker words) */
+function StringList({ spec, path, error }) {
+    const { form, edit, put } = useCtx();
+    const items = getIn(form, path) || [];
+    const noun = spec.noun || "line";
+    const add = () => edit((d) => { const a = getIn(d, path); if (Array.isArray(a)) a.push(""); else setIn(d, path, [""]); });
     return (
-        <div className="ca-media">
-            <span className="ca-media-label">{label}</span>
-            <div className="ca-media-box">
-                <span className={`ca-thumb ${item ? "has-item" : ""}`}>{item?.url ? <img src={item.url} alt="" /> : <Icon name="image" size={20} />}</span>
-                <span className="ca-media-text">
-                    <strong>{item ? item.name : "Nothing selected"}</strong>
-                    <small>{item ? item.alt || "No alt text yet" : "Choose from the Media Library"}</small>
-                </span>
-                <button type="button" className="ca-btn-small" onClick={onPick}>{item ? "Change" : "Choose"}</button>
-                {item && <button type="button" className="ca-iconbtn" aria-label="Remove image" onClick={onClear}><Icon name="close" size={15} /></button>}
-            </div>
+        <div className={`ca-field ca-strings ${error ? "has-error" : ""}`}>
+            <span className="ca-field-top">
+                <span>{spec.label}{spec.req && <b className="ca-req"> *</b>}</span>
+                <button type="button" className="ca-btn-small" onClick={add}><Icon name="plus" size={14} /> Add {noun}</button>
+            </span>
+            {items.length === 0 && <p className="ca-empty is-small">{spec.emptyText || `No ${noun}s yet.`}</p>}
+            <ol className="ca-strlist">
+                {items.map((t, i) => (
+                    <li key={i}>
+                        <span className="ca-no is-sm">{i + 1}</span>
+                        {spec.multiline
+                            ? <textarea className="ca-input" rows={3} aria-label={`${noun} ${i + 1}`} value={t} onChange={(e) => put([...path, i], e.target.value)} />
+                            : <input className="ca-input" aria-label={`${noun} ${i + 1}`} value={t} onChange={(e) => put([...path, i], e.target.value)} />}
+                        <Mover index={i} count={items.length} deleteLabel={`Delete ${noun} ${i + 1}`}
+                            onMove={(to) => edit((d) => move(getIn(d, path), i, to))}
+                            onDelete={() => edit((d) => { getIn(d, path).splice(i, 1); })} />
+                    </li>
+                ))}
+            </ol>
+            <Err error={error} />
         </div>
     );
 }
 
-function Chips({ options, value, onChange, counts, label }) {
+/* an image file name, with suggestions, a thumbnail and an upload button */
+function FileField({ spec, path, error }) {
+    const { form, put, upload } = useCtx();
+    const value = getIn(form, path) || "";
+    const ref = useRef(null);
+    const [bad, setBad] = useState(false);
+    useEffect(() => setBad(false), [value]);
+    const src = value ? (/^(https?:|\/)/.test(value) ? value : `${form.mediaBase || "/"}${value}`) : "";
+    const show = src && !bad;
     return (
-        <div className="ca-chips" role="tablist" aria-label={label}>
-            {options.map((t) => (
-                <button key={t.value} type="button" role="tab" aria-selected={value === t.value} className={value === t.value ? "is-active" : ""} onClick={() => onChange(t.value)}>
-                    {t.label}<b>{counts[t.value] ?? 0}</b>
-                </button>
-            ))}
+        <div className={`ca-field ${error ? "has-error" : ""}`}>
+            <span className="ca-field-top"><span>{spec.label}{spec.req && <b className="ca-req"> *</b>}</span></span>
+            <div className="ca-file">
+                <span className={`ca-thumb ${show ? "has-item" : ""}`}>{show ? <img src={src} alt="" onError={() => setBad(true)} /> : <Icon name="image" size={18} />}</span>
+                <input className="ca-input" list="ca-files" value={value} placeholder="photo.jpg" onChange={(e) => put(path, e.target.value.trim(), spec.drop)} />
+                <input ref={ref} type="file" accept="image/*" hidden onChange={(e) => { const file = e.target.files[0]; if (file) upload(file, (name) => put(path, name, spec.drop)); e.target.value = ""; }} />
+                <button type="button" className="ca-btn-small" onClick={() => ref.current?.click()}><Icon name="upload" size={14} /> Upload</button>
+            </div>
+            {!error && value && bad && <em className="ca-hint">No file with this name in {form.mediaBase || "the images folder"}. The page shows a placeholder.</em>}
+            <Err error={error} />
+        </div>
+    );
+}
+
+/* one field, drawn from its spec and bound to a path in the content */
+function Input({ spec, path, errKey }) {
+    const { form, put, errors } = useCtx();
+    const errId = useId();
+    const value = getIn(form, path);
+    const error = errKey ? errors[errKey] : null;
+
+    if (spec.type === "bool") return <div className="ca-field-end"><Toggle checked={!!value} onChange={(v) => put(path, v)} label={spec.label} /></div>;
+    if (spec.type === "list") return <StringList spec={spec} path={path} error={error} />;
+    if (spec.type === "file") return <FileField spec={spec} path={path} error={error} />;
+
+    const onChange = (raw) => {
+        if (spec.type === "number") put(path, toNum(raw));
+        else if (spec.type === "select" && spec.number) put(path, Number(raw));
+        else put(path, raw, spec.drop);
+    };
+    const common = { className: "ca-input", value: value ?? "", "aria-invalid": error ? "true" : undefined, "aria-describedby": error ? errId : undefined, onChange: (e) => onChange(e.target.value) };
+    return (
+        <label className={`ca-field ${error ? "has-error" : ""}`}>
+            <span className="ca-field-top"><span>{spec.label}{spec.req && <b className="ca-req"> *</b>}</span></span>
+            {spec.type === "textarea" && <textarea {...common} rows={spec.rows || 3} />}
+            {spec.type === "select" && <select {...common}>{spec.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select>}
+            {(spec.type === "text" || spec.type === "number") && <input {...common} type={spec.type} />}
+            {spec.hint && !error && <em className="ca-hint">{spec.hint}</em>}
+            <Err id={errId} error={error} />
+        </label>
+    );
+}
+
+/* lay a set of fields out in a responsive grid */
+function Fields({ fields, base, errBase }) {
+    return (
+        <div className="ca-fields">
+            {fields.map((f) => {
+                const wide = f.wide ?? ["textarea", "list"].includes(f.type);
+                return (
+                    <div key={f.key} className={wide ? "is-wide" : undefined}>
+                        <Input spec={f} path={[...base, f.key]} errKey={`${errBase}.${f.key}`} />
+                    </div>
+                );
+            })}
+        </div>
+    );
+}
+
+/* a list of items (cards, tabs, milestones...) */
+function Collection({ spec, path, errBase }) {
+    const { form, edit, askDelete } = useCtx();
+    const items = getIn(form, path) || [];
+    const atMax = spec.max && items.length >= spec.max;
+    const add = () => edit((d) => { const a = getIn(d, path); const n = spec.make(); if (Array.isArray(a)) a.push(n); else setIn(d, path, [n]); });
+    return (
+        <div className="ca-block">
+            <div className="ca-block-head">
+                <div><h3>{spec.label}</h3><small>{items.length} in total{spec.max ? `, up to ${spec.max}` : ""}</small></div>
+                <button type="button" className="ca-btn-small" disabled={atMax} onClick={add}><Icon name="plus" size={15} /> Add {spec.noun}</button>
+            </div>
+            {items.length === 0 && <p className="ca-empty">Nothing here yet. This part of the page stays empty.</p>}
+            <ol className="ca-list">
+                {items.map((it, i) => {
+                    const name = spec.summary(it);
+                    const hidden = it.visible === false;
+                    return (
+                        <li key={it.id ?? i} className={`ca-card ${hidden ? "is-hidden" : ""}`}>
+                            <div className="ca-card-top">
+                                <span className="ca-no">{i + 1}</span>
+                                <strong>{name || `New ${spec.noun}`}</strong>
+                                {hidden && <span className="ca-pill is-off">Hidden</span>}
+                                <Toggle checked={!hidden} onChange={(on) => edit((d) => { const t = getIn(d, [...path, i]); if (on) delete t.visible; else t.visible = false; })} label={hidden ? "Hidden" : "Shown"} />
+                                <Mover index={i} count={items.length} deleteLabel={`Delete ${name || spec.noun}`}
+                                    onMove={(to) => edit((d) => move(getIn(d, path), i, to))}
+                                    onDelete={() => askDelete({ what: name || `this ${spec.noun}`, onConfirm: () => edit((d) => { getIn(d, path).splice(i, 1); }) })} />
+                            </div>
+                            <Fields fields={spec.fields} base={[...path, i]} errBase={`${errBase}.${it.id ?? i}`} />
+                        </li>
+                    );
+                })}
+            </ol>
         </div>
     );
 }
 
 /* ------------------------------- editors --------------------------------- */
 
-function OverviewEditor() {
-    const { form, edit, errors, askDelete, pickMedia } = useCtx();
-    const o = form.overview;
+function HeroButton({ k, title }) {
+    const { form, edit } = useCtx();
+    const b = form.hero[k];
+    const primary = k === "primary";
+    const targets = form.sections.map((s) => ({ value: s.id, label: plain(s.title) || s.id }));
+    return (
+        <div className="ca-subcard">
+            <Toggle checked={!!b} label={title} onChange={(on) => edit((d) => {
+                if (!on) d.hero[k] = null; // null hides it; a missing key would bring back the default
+                else d.hero[k] = primary ? { label: "", target: (d.sections[0] && d.sections[0].id) || "" } : { label: "", href: "/" };
+            })} />
+            {b && (
+                <div className="ca-grid-2">
+                    <Input spec={text("label", "Button text", { req: true })} path={["hero", k, "label"]} errKey={`hero.${k}.label`} />
+                    {primary
+                        ? <Input spec={{ key: "target", label: "Scrolls to section", type: "select", options: targets }} path={["hero", k, "target"]} errKey="hero.primary.target" />
+                        : <Input spec={text("href", "Opens page", { req: true, link: true })} path={["hero", k, "href"]} errKey="hero.secondary.href" />}
+                </div>
+            )}
+        </div>
+    );
+}
+
+function HeroEditor() {
+    const { form } = useCtx();
+    const lineOptions = [{ value: "", label: "None" }, ...form.hero.titleLines.filter((l) => l.trim()).map((l) => ({ value: l, label: l }))];
     return (
         <>
-            <SectionHead title="About COE-UAS" text="The story at the top of the About page: background, vision and mission of the centre." visible={o.visible} onVisible={(v) => edit((d) => { d.overview.visible = v; })} />
+            <PanelHead title="Hero and at a glance" text="The first screen of the About page: title, intro, two buttons, a photo and the numbers underneath." />
             <div className="ca-stack">
-                <Field label="Background" textarea rows={4} errorKey="overview.background" value={o.background} onChange={(v) => edit((d) => { d.overview.background = v; })} />
-                <Field label="Vision" textarea rows={3} errorKey="overview.vision" value={o.vision} onChange={(v) => edit((d) => { d.overview.vision = v; })} />
-                <Field label="Mission" textarea rows={3} errorKey="overview.mission" value={o.mission} onChange={(v) => edit((d) => { d.overview.mission = v; })} />
+                <Input spec={text("eyebrow", "Small heading above the title")} path={["hero", "eyebrow"]} />
+                <Input spec={lines("titleLines", "Title lines", "line", { req: true })} path={["hero", "titleLines"]} errKey="hero.titleLines" />
+                <Input spec={{ key: "highlight", label: "Line with the blue accent", type: "select", options: lineOptions }} path={["hero", "highlight"]} errKey="hero.highlight" />
+                <Input spec={area("lede", "Intro text")} path={["hero", "lede"]} />
             </div>
 
             <div className="ca-block">
-                <div className="ca-block-head">
-                    <div><h3>Core values</h3><small>{o.values.length} of {LIMITS.values}</small></div>
-                    <button type="button" className="ca-btn-small" disabled={o.values.length >= LIMITS.values} onClick={() => edit((d) => { d.overview.values.push({ id: uid(), text: "" }); })}><Icon name="plus" size={15} /> Add value</button>
-                </div>
-                {o.values.length === 0 && <p className="ca-empty">No core values yet. This list is optional.</p>}
-                <ol className="ca-list">
-                    {o.values.map((v, i) => (
-                        <li key={v.id} className="ca-row">
-                            <span className="ca-no">{i + 1}</span>
-                            <div className="ca-row-main">
-                                <Field label={`Value ${i + 1}`} errorKey={`overview.val.${v.id}`} value={v.text} onChange={(t) => edit((d) => { d.overview.values[i].text = t; })} />
-                            </div>
-                            <Mover index={i} count={o.values.length} deleteLabel={`Delete value ${i + 1}`}
-                                onMove={(to) => edit((d) => move(d.overview.values, i, to))}
-                                onDelete={() => askDelete({ what: v.text || `Value ${i + 1}`, onConfirm: () => edit((d) => { d.overview.values.splice(i, 1); }) })} />
-                        </li>
-                    ))}
-                </ol>
+                <div className="ca-block-head"><div><h3>Buttons</h3><small>Switch one off to hide it</small></div></div>
+                <HeroButton k="primary" title="Main button (scrolls down the page)" />
+                <HeroButton k="secondary" title="Second button (opens another page)" />
             </div>
 
-            <MediaSlot label="About image" mediaId={o.mediaId} onPick={() => pickMedia({ type: "image", onSelect: (m) => edit((d) => { d.overview.mediaId = m.id; }) })} onClear={() => edit((d) => { d.overview.mediaId = null; })} />
+            <div className="ca-block">
+                <div className="ca-block-head"><div><h3>Photo and caption</h3><small>Leave the file empty for the dark background</small></div></div>
+                <div className="ca-fields">
+                    <div className="is-wide"><Input spec={{ key: "file", label: "Hero photo file", type: "file" }} path={["hero", "file"]} /></div>
+                    <Input spec={text("place", "Caption: place")} path={["hero", "caption", "place"]} />
+                    <Input spec={text("note", "Caption: note")} path={["hero", "caption", "note"]} />
+                </div>
+            </div>
+
+            <Collection spec={HERO_STATS} path={["hero", "stats"]} errBase="hero.stats" />
         </>
     );
 }
 
-function HistoryEditor() {
-    const { form, edit, askDelete, pickMedia } = useCtx();
-    const h = form.history;
-    const [filter, setFilter] = useState("all");
-    const shown = h.events.map((ev, i) => ({ ev, i })).filter(({ ev }) => filter === "all" || ev.isMajor);
-    const counts = { all: h.events.length, major: h.events.filter((e) => e.isMajor).length };
-    const sorted = h.events.every((e, i, a) => i === 0 || Number(a[i - 1].year) <= Number(e.year));
-
+function TickerEditor() {
     return (
         <>
-            <SectionHead title="History and Milestones" text={`The timeline of the centre, ${YEAR_MIN} to ${YEAR_MAX}. Major milestones are highlighted on the public page.`} visible={h.visible} onVisible={(v) => edit((d) => { d.history.visible = v; })} />
-            <Field label="Introduction" textarea rows={2} value={h.intro} onChange={(v) => edit((d) => { d.history.intro = v; })} />
+            <PanelHead title="Ticker" text="The scrolling band of words under the menu. Remove every word to hide the band." />
+            <Input spec={lines("ticker", "Words", "word", { emptyText: "No words. The band is hidden." })} path={["ticker"]} errKey="ticker" />
+        </>
+    );
+}
 
-            <div className="ca-block">
-                <div className="ca-block-head">
-                    <div><h3>Timeline</h3><small>{h.events.length} milestone{h.events.length === 1 ? "" : "s"}, {counts.major} major</small></div>
-                    <div className="ca-actions">
-                        <button type="button" className="ca-btn-small" disabled={sorted} onClick={() => edit((d) => { d.history.events.sort((a, b) => Number(a.year) - Number(b.year)); })}><Icon name="sort" size={15} /> Sort by year</button>
-                        <button type="button" className="ca-btn-small" onClick={() => edit((d) => { d.history.events.push({ id: uid(), year: YEAR_MAX, title: "", description: "", isMajor: false, mediaId: null }); })}><Icon name="plus" size={15} /> Add milestone</button>
-                    </div>
-                </div>
-                <Chips label="Filter milestones" value={filter} onChange={setFilter} counts={counts} options={[{ value: "all", label: "All" }, { value: "major", label: "Major only" }]} />
-                {shown.length === 0 && <p className="ca-empty">No milestones to show.</p>}
-                <ol className="ca-list">
-                    {shown.map(({ ev, i }) => (
-                        <li key={ev.id} className="ca-card">
-                            <div className="ca-card-top">
-                                <span className="ca-year">{ev.year || "----"}</span>
-                                <strong>{ev.title || "New milestone"}</strong>
-                                {ev.isMajor && <span className="ca-tag"><Icon name="star" size={12} /> Major</span>}
-                                <Mover index={i} count={h.events.length} deleteLabel={`Delete ${ev.title || "milestone"}`}
-                                    onMove={(to) => edit((d) => move(d.history.events, i, to))}
-                                    onDelete={() => askDelete({ what: ev.title || "this milestone", onConfirm: () => edit((d) => { d.history.events.splice(i, 1); }) })} />
-                            </div>
-                            <div className="ca-grid-2 is-narrow-left">
-                                <Field label="Year" type="number" min={YEAR_MIN} maxValue={YEAR_MAX} errorKey={`history.${ev.id}.year`} value={ev.year} onChange={(v) => edit((d) => { d.history.events[i].year = toYear(v); })} />
-                                <Field label="Title" errorKey={`history.${ev.id}.title`} value={ev.title} onChange={(v) => edit((d) => { d.history.events[i].title = v; })} />
-                            </div>
-                            <Field label="Description (optional)" textarea rows={2} value={ev.description} onChange={(v) => edit((d) => { d.history.events[i].description = v; })} />
-                            <div className="ca-grid-2">
-                                <MediaSlot label="Image (optional)" mediaId={ev.mediaId} onPick={() => pickMedia({ type: "image", onSelect: (m) => edit((d) => { d.history.events[i].mediaId = m.id; }) })} onClear={() => edit((d) => { d.history.events[i].mediaId = null; })} />
-                                <div className="ca-field-end"><VisibleToggle checked={ev.isMajor} onChange={(v) => edit((d) => { d.history.events[i].isMajor = v; })} label="Major milestone" /></div>
-                            </div>
-                        </li>
-                    ))}
-                </ol>
+function FooterEditor() {
+    return (
+        <>
+            <PanelHead title="Footer and images" text="The line at the bottom of the page, and where image files are found." />
+            <div className="ca-stack">
+                <Input spec={text("footer", "Footer text")} path={["footer"]} />
+                <Input spec={text("mediaBase", "Image folder", { hint: "Image file names on this page are read from this folder inside public/." })} path={["mediaBase"]} errKey="footer.mediaBase" />
+                <Input spec={{ key: "showSlotHints", label: "Show “Add image” hints where a photo is missing", type: "bool" }} path={["showSlotHints"]} />
             </div>
         </>
     );
 }
 
-function OrganisationEditor() {
-    const { form, edit, askDelete, members } = useCtx();
-    const g = form.organisation;
-    const rows = flattenTree(g.nodes);
-    const nameOf = (id) => members.find((m) => m.id === id)?.name;
+function BlockCard({ si, bi, count }) {
+    const { form, edit, askDelete, openBlocks, toggleBlock } = useCtx();
+    const s = form.sections[si];
+    const b = s.blocks[bi];
+    const id = b.id ?? `blk-${bi}`;
+    const spec = BLOCKS[b.type];
+    const open = !!openBlocks[id];
+    const hidden = b.visible === false;
+    const base = ["sections", si, "blocks", bi];
+    const errBase = `sec.${s.id}.${id}`;
+    const bodyId = useId();
+    return (
+        <li className={`ca-card ca-blk ${hidden ? "is-hidden" : ""}`}>
+            <div className="ca-card-top">
+                <button type="button" className="ca-blk-toggle" aria-expanded={open} aria-controls={bodyId} onClick={() => toggleBlock(id)}>
+                    <span className={`ca-chev ${open ? "is-open" : ""}`}><Icon name="down" size={16} /></span>
+                    <span className="ca-blk-name"><strong>{spec ? spec.label : `Unknown block (${b.type})`}</strong><small>{blockHint(b) || "Empty"}</small></span>
+                </button>
+                {hidden && <span className="ca-pill is-off">Hidden</span>}
+                <Toggle checked={!hidden} onChange={(on) => edit((d) => { const t = d.sections[si].blocks[bi]; if (on) delete t.visible; else t.visible = false; })} label={hidden ? "Hidden" : "Shown"} />
+                <Mover index={bi} count={count} deleteLabel={`Delete ${spec ? spec.label : "block"}`}
+                    onMove={(to) => edit((d) => move(d.sections[si].blocks, bi, to))}
+                    onDelete={() => askDelete({ what: spec ? spec.label : "this block", onConfirm: () => edit((d) => { d.sections[si].blocks.splice(bi, 1); }) })} />
+            </div>
+            {open && (
+                <div className="ca-blk-body" id={bodyId}>
+                    {!spec && <p className="ca-empty">The public page does not know this block type, so it is skipped there. You can hide or delete it.</p>}
+                    {spec && <p className="ca-hint">{spec.help}</p>}
+                    {spec && spec.fields.length > 0 && <Fields fields={spec.fields} base={base} errBase={errBase} />}
+                    {spec && spec.lists.map((l) => <Collection key={l.key} spec={l} path={[...base, l.key]} errBase={`${errBase}.${l.key}`} />)}
+                </div>
+            )}
+        </li>
+    );
+}
 
-    const siblings = (n) => g.nodes.filter((x) => parentOf(g.nodes, x) === parentOf(g.nodes, n));
-    const moveSibling = (n, dir) =>
+function SectionEditor({ si }) {
+    const { form, saved, errors, edit, askDelete, setActive, toggleBlock } = useCtx();
+    const s = form.sections[si];
+    const [newType, setNewType] = useState("split");
+    const isNew = !saved.sections.some((x) => x.id === s.id);
+    const base = `sec.${s.id}`;
+    const idError = errors[`${base}.id`];
+
+    const rename = (raw) => {
+        const v = raw.toLowerCase().replace(/\s+/g, "-");
         edit((d) => {
-            const list = d.organisation.nodes;
-            const sib = list.filter((x) => parentOf(list, x) === parentOf(list, n));
-            const at = sib.findIndex((x) => x.id === n.id);
-            const other = sib[at + dir];
-            if (!other) return;
-            const a = list.findIndex((x) => x.id === n.id);
-            const b = list.findIndex((x) => x.id === other.id);
-            [list[a], list[b]] = [list[b], list[a]];
+            const sec = d.sections[si];
+            if (d.hero && d.hero.primary && d.hero.primary.target === sec.id) d.hero.primary.target = v;
+            sec.id = v;
         });
+        setActive(`sec:${v}`);
+    };
 
-    const remove = (n) =>
-        askDelete({
-            what: n.positionTitle || "this position",
-            note: g.nodes.some((x) => x.parentId === n.id) ? "Positions that report to it move up one level." : undefined,
-            onConfirm: () =>
-                edit((d) => {
-                    const list = d.organisation.nodes;
-                    list.forEach((x) => { if (x.parentId === n.id) x.parentId = n.parentId || null; });
-                    d.organisation.nodes = list.filter((x) => x.id !== n.id);
-                }),
-        });
-
-    const setNode = (id, patch) => edit((d) => { Object.assign(d.organisation.nodes.find((x) => x.id === id), patch); });
+    const addBlock = () => {
+        const blk = { type: newType, id: uid(), ...BLOCKS[newType].make() };
+        edit((d) => { d.sections[si].blocks.push(blk); });
+        toggleBlock(blk.id, true);
+    };
 
     return (
         <>
-            <SectionHead title="Organisation and Leadership" text="The org chart. Each position can report to another position and can be linked to a member profile." visible={g.visible} onVisible={(v) => edit((d) => { d.organisation.visible = v; })} />
-            <Field label="Introduction" textarea rows={2} value={g.intro} onChange={(v) => edit((d) => { d.organisation.intro = v; })} />
-
-            <div className="ca-block">
-                <div className="ca-block-head">
-                    <div><h3>Positions</h3><small>{g.nodes.length} in the chart</small></div>
-                    <button type="button" className="ca-btn-small" onClick={() => edit((d) => { d.organisation.nodes.push({ id: uid(), parentId: d.organisation.nodes.find((x) => !x.parentId && x.isCurrent)?.id || null, memberId: null, positionTitle: "", periodStart: YEAR_MAX, periodEnd: "", isCurrent: true }); })}><Icon name="plus" size={15} /> Add position</button>
+            <PanelHead title={plain(s.title) || "New section"} text={`Anchor: #${s.id}. ${s.nav ? `Shown in the menu as “${s.nav}”.` : "Not in the menu."}`}>
+                <div className="ca-actions">
+                    <Toggle checked={s.visible !== false} onChange={(on) => edit((d) => { if (on) delete d.sections[si].visible; else d.sections[si].visible = false; })} label={s.visible === false ? "Hidden from the page" : "Shown on the page"} />
+                    <Mover index={si} count={form.sections.length} deleteLabel={`Delete section ${plain(s.title)}`}
+                        onMove={(to) => edit((d) => move(d.sections, si, to))}
+                        onDelete={() => askDelete({ what: plain(s.title) || "this section", note: "All its blocks go with it.", onConfirm: () => { edit((d) => { d.sections.splice(si, 1); }); setActive("hero"); } })} />
                 </div>
-                {g.nodes.length === 0 && <p className="ca-empty">No positions yet.</p>}
-                <ol className="ca-list">
-                    {rows.map(({ node: n, depth }) => {
-                        const blocked = descendantsOf(g.nodes, n.id);
-                        const index = siblings(n).findIndex((x) => x.id === n.id);
-                        return (
-                            <li key={n.id} className="ca-card ca-unit" style={{ "--depth": Math.min(depth, 4) }}>
-                                <div className="ca-card-top">
-                                    {depth > 0 && <span className="ca-branch" aria-hidden="true"><Icon name="corner" size={16} /></span>}
-                                    <strong>{n.positionTitle || "New position"}{nameOf(n.memberId) ? ` · ${nameOf(n.memberId)}` : ""}</strong>
-                                    <span className={`ca-pill ${n.isCurrent ? "is-ok" : "is-off"}`}>{n.isCurrent ? "Current" : "Former"}</span>
-                                    <small>{depth === 0 ? "Top level" : `Level ${depth + 1}`}</small>
-                                    <Mover index={index} count={siblings(n).length} deleteLabel={`Delete ${n.positionTitle || "position"}`} onMove={(to) => moveSibling(n, to - index)} onDelete={() => remove(n)} />
-                                </div>
-                                <div className="ca-grid-2">
-                                    <Field label="Position title" errorKey={`organisation.${n.id}.position`} value={n.positionTitle} onChange={(v) => setNode(n.id, { positionTitle: v })} />
-                                    <MemberSelect label="Member" value={n.memberId} empty="Vacant or not a member" onChange={(v) => setNode(n.id, { memberId: v })} />
-                                </div>
-                                <div className="ca-grid-3 is-even">
-                                    <label className="ca-field">
-                                        <span className="ca-field-top"><span>Reports to</span></span>
-                                        <select className="ca-input" value={n.parentId || ""} onChange={(e) => setNode(n.id, { parentId: e.target.value || null })}>
-                                            <option value="">Nobody (top level)</option>
-                                            {g.nodes.filter((x) => x.id !== n.id && !blocked.has(x.id)).map((x) => <option key={x.id} value={x.id}>{x.positionTitle || "Unnamed position"}</option>)}
-                                        </select>
-                                    </label>
-                                    <Field label="From (year)" type="number" min={YEAR_MIN} maxValue={YEAR_MAX} value={n.periodStart} onChange={(v) => setNode(n.id, { periodStart: toYear(v) })} />
-                                    <Field label="Until (year)" type="number" min={YEAR_MIN} maxValue={YEAR_MAX} errorKey={`organisation.${n.id}.end`} value={n.periodEnd} onChange={(v) => setNode(n.id, { periodEnd: toYear(v) })} hint="Leave empty if ongoing" />
-                                </div>
-                                <VisibleToggle checked={n.isCurrent} onChange={(v) => setNode(n.id, { isCurrent: v, periodEnd: v ? "" : n.periodEnd })} label="Current holder of this position" />
-                            </li>
-                        );
-                    })}
-                </ol>
+            </PanelHead>
+
+            <div className="ca-fields">
+                <label className={`ca-field ${isNew ? "" : "is-locked"} ${idError ? "has-error" : ""}`}>
+                    <span className="ca-field-top"><span>Section id</span></span>
+                    <input className="ca-input" value={s.id} readOnly={!isNew} onChange={(e) => rename(e.target.value)} />
+                    {idError
+                        ? <Err error={idError} />
+                        : <em className="ca-hint">{isNew ? "Used in the link (#id). Set it before you save." : "Locked: saved links point to it."}</em>}
+                </label>
+                <Input spec={{ key: "tone", label: "Background", type: "select", options: TONES }} path={["sections", si, "tone"]} />
+                <Input spec={text("nav", "Menu label", { hint: "Leave empty to keep this section out of the sticky menu." })} path={["sections", si, "nav"]} />
+                <Input spec={text("eyebrow", "Small heading")} path={["sections", si, "eyebrow"]} />
+                <div className="is-wide"><Input spec={text("title", "Title", { req: true, hint: "Put *stars* around the words that should get the blue accent." })} path={["sections", si, "title"]} errKey={`${base}.title`} /></div>
+                <div className="is-wide"><Input spec={area("lede", "Intro text", { rows: 2 })} path={["sections", si, "lede"]} /></div>
             </div>
-        </>
-    );
-}
-
-function StrategyEditor() {
-    const { form, edit, askDelete } = useCtx();
-    const s = form.strategy;
-    const [filter, setFilter] = useState("all");
-    const counts = { all: s.items.length };
-    STRATEGY_AREAS.forEach((a) => { counts[a.value] = s.items.filter((x) => x.area === a.value).length; });
-    const shown = s.items.map((it, i) => ({ it, i })).filter(({ it }) => filter === "all" || it.area === filter);
-
-    return (
-        <>
-            <SectionHead title="Strategy and Development" text="Plans grouped into four areas. The public page shows one block per area." visible={s.visible} onVisible={(v) => edit((d) => { d.strategy.visible = v; })} />
-            <Field label="Introduction" textarea rows={2} value={s.intro} onChange={(v) => edit((d) => { d.strategy.intro = v; })} />
 
             <div className="ca-block">
                 <div className="ca-block-head">
-                    <div><h3>Strategy items</h3><small>{s.items.length} in total</small></div>
-                    <button type="button" className="ca-btn-small" onClick={() => edit((d) => { d.strategy.items.push({ id: uid(), area: filter === "all" ? "rnd" : filter, title: "", description: "" }); })}><Icon name="plus" size={15} /> Add item</button>
-                </div>
-                <Chips label="Filter by area" value={filter} onChange={setFilter} counts={counts} options={[{ value: "all", label: "All" }, ...STRATEGY_AREAS]} />
-                {shown.length === 0 && <p className="ca-empty">No items in this area yet.</p>}
-                <ol className="ca-list">
-                    {shown.map(({ it, i }) => (
-                        <li key={it.id} className="ca-card">
-                            <div className="ca-card-top">
-                                <span className="ca-no">{i + 1}</span>
-                                <strong>{it.title || "New item"}</strong>
-                                <span className="ca-pill">{labelOf(STRATEGY_AREAS, it.area)}</span>
-                                <Mover index={i} count={s.items.length} deleteLabel={`Delete ${it.title || "item"}`}
-                                    onMove={(to) => edit((d) => move(d.strategy.items, i, to))}
-                                    onDelete={() => askDelete({ what: it.title || "this item", onConfirm: () => edit((d) => { d.strategy.items.splice(i, 1); }) })} />
-                            </div>
-                            <div className="ca-grid-2 is-wide-right">
-                                <Select label="Area" value={it.area} options={STRATEGY_AREAS} onChange={(v) => edit((d) => { d.strategy.items[i].area = v; })} />
-                                <Field label="Title" errorKey={`strategy.${it.id}.title`} value={it.title} onChange={(v) => edit((d) => { d.strategy.items[i].title = v; })} />
-                            </div>
-                            <Field label="Description (optional)" textarea rows={2} value={it.description} onChange={(v) => edit((d) => { d.strategy.items[i].description = v; })} />
-                        </li>
-                    ))}
-                </ol>
-            </div>
-        </>
-    );
-}
-
-function AwardsEditor() {
-    const { form, edit, askDelete, pickMedia, members } = useCtx();
-    const a = form.awards;
-    const [filter, setFilter] = useState("all");
-    const counts = { all: a.items.length, centre: a.items.filter((x) => x.scope === "centre").length, member: a.items.filter((x) => x.scope === "member").length };
-    const shown = a.items.map((it, i) => ({ it, i })).filter(({ it }) => filter === "all" || it.scope === filter);
-    const sorted = a.items.every((x, i, arr) => i === 0 || Number(arr[i - 1].year) >= Number(x.year));
-
-    return (
-        <>
-            <SectionHead title="Awards and Recognition" text="Awards, accreditations and certifications earned by the centre or by its members." visible={a.visible} onVisible={(v) => edit((d) => { d.awards.visible = v; })} />
-            <Field label="Introduction" textarea rows={2} value={a.intro} onChange={(v) => edit((d) => { d.awards.intro = v; })} />
-
-            <div className="ca-block">
-                <div className="ca-block-head">
-                    <div><h3>Awards</h3><small>{a.items.length} in total</small></div>
+                    <div><h3>Blocks</h3><small>{s.blocks.length} in this section, shown top to bottom</small></div>
                     <div className="ca-actions">
-                        <button type="button" className="ca-btn-small" disabled={sorted} onClick={() => edit((d) => { d.awards.items.sort((x, y) => Number(y.year) - Number(x.year)); })}><Icon name="sort" size={15} /> Newest first</button>
-                        <button type="button" className="ca-btn-small" onClick={() => edit((d) => { d.awards.items.push({ id: uid(), title: "", awardingBody: "", year: YEAR_MAX, scope: filter === "member" ? "member" : "centre", type: "award", memberId: null, mediaId: null, description: "" }); })}><Icon name="plus" size={15} /> Add award</button>
+                        <select className="ca-input ca-select-sm" aria-label="Block type" value={newType} onChange={(e) => setNewType(e.target.value)}>
+                            {Object.entries(BLOCKS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+                        </select>
+                        <button type="button" className="ca-btn-small" onClick={addBlock}><Icon name="plus" size={15} /> Add block</button>
                     </div>
                 </div>
-                <Chips label="Filter by scope" value={filter} onChange={setFilter} counts={counts} options={[{ value: "all", label: "All" }, ...AWARD_SCOPES]} />
-                {shown.length === 0 && <p className="ca-empty">Nothing here yet.</p>}
+                {s.blocks.length === 0 && <p className="ca-empty">No blocks yet. A section with nothing inside is skipped on the page.</p>}
                 <ol className="ca-list">
-                    {shown.map(({ it, i }) => (
-                        <li key={it.id} className="ca-card">
-                            <div className="ca-card-top">
-                                <span className="ca-year">{it.year || "----"}</span>
-                                <strong>{it.title || "New award"}</strong>
-                                <span className="ca-pill">{labelOf(AWARD_TYPES, it.type)}</span>
-                                <Mover index={i} count={a.items.length} deleteLabel={`Delete ${it.title || "award"}`}
-                                    onMove={(to) => edit((d) => move(d.awards.items, i, to))}
-                                    onDelete={() => askDelete({ what: it.title || "this award", onConfirm: () => edit((d) => { d.awards.items.splice(i, 1); }) })} />
-                            </div>
-                            <div className="ca-grid-2">
-                                <Field label="Title" errorKey={`awards.${it.id}.title`} value={it.title} onChange={(v) => edit((d) => { d.awards.items[i].title = v; })} />
-                                <Field label="Awarding body" errorKey={`awards.${it.id}.body`} value={it.awardingBody} onChange={(v) => edit((d) => { d.awards.items[i].awardingBody = v; })} />
-                            </div>
-                            <div className="ca-grid-4">
-                                <Field label="Year" type="number" min={1990} maxValue={YEAR_MAX + 1} errorKey={`awards.${it.id}.year`} value={it.year} onChange={(v) => edit((d) => { d.awards.items[i].year = toYear(v); })} />
-                                <Select label="Type" value={it.type} options={AWARD_TYPES} onChange={(v) => edit((d) => { d.awards.items[i].type = v; })} />
-                                <Select label="Given to" value={it.scope} options={AWARD_SCOPES} onChange={(v) => edit((d) => { d.awards.items[i].scope = v; if (v === "centre") d.awards.items[i].memberId = null; })} />
-                                {it.scope === "member" ? (
-                                    <MemberSelect label="Member" empty="Choose a member" errorKey={`awards.${it.id}.member`} value={it.memberId} onChange={(v) => edit((d) => { d.awards.items[i].memberId = v; })} />
-                                ) : (
-                                    <div className="ca-field"><span className="ca-field-top"><span>Member</span></span><span className="ca-input is-readonly">The whole centre</span></div>
-                                )}
-                            </div>
-                            <Field label="Description (optional)" textarea rows={2} value={it.description} onChange={(v) => edit((d) => { d.awards.items[i].description = v; })} />
-                            <MediaSlot label="Photo or certificate (optional)" mediaId={it.mediaId} onPick={() => pickMedia({ type: "image", onSelect: (m) => edit((d) => { d.awards.items[i].mediaId = m.id; }) })} onClear={() => edit((d) => { d.awards.items[i].mediaId = null; })} />
-                        </li>
-                    ))}
+                    {s.blocks.map((b, bi) => <BlockCard key={b.id ?? bi} si={si} bi={bi} count={s.blocks.length} />)}
                 </ol>
             </div>
         </>
@@ -698,26 +750,12 @@ function AwardsEditor() {
 
 /* --------------------------- other tabs / modals -------------------------- */
 
-function SeoPanel() {
-    const { form, edit, pickMedia } = useCtx();
-    return (
-        <div className="ca-panel ca-narrow">
-            <div className="ca-panel-head"><div><h2>Page settings</h2><p>How the About page appears in search results and when shared.</p></div></div>
-            <div className="ca-stack">
-                <Field label="Page title" max={70} errorKey="seo.title" value={form.seo.title} onChange={(v) => edit((d) => { d.seo.title = v; })} />
-                <Field label="Description" textarea rows={3} max={160} errorKey="seo.description" value={form.seo.description} onChange={(v) => edit((d) => { d.seo.description = v; })} />
-                <MediaSlot label="Share image" mediaId={form.seo.mediaId} onPick={() => pickMedia({ type: "image", onSelect: (m) => edit((d) => { d.seo.mediaId = m.id; }) })} onClear={() => edit((d) => { d.seo.mediaId = null; })} />
-            </div>
-        </div>
-    );
-}
-
 const ACTION_TONE = { CREATE: "is-new", UPDATE: "is-info", PUBLISH: "is-ok", UNPUBLISH: "is-warn", DELETE: "is-danger", RESTORE: "is-ok" };
 
 function HistoryPanel({ history }) {
     return (
-        <div className="ca-panel ca-narrow">
-            <div className="ca-panel-head"><div><h2>History</h2><p>Every change to this page, from the audit log.</p></div></div>
+        <div className="ca-panel">
+            <PanelHead title="History" text="Every change to this page, from the audit log." />
             {history.length === 0 && <p className="ca-empty">Nothing recorded yet.</p>}
             <ol className="ca-history">
                 {history.map((h) => (
@@ -735,307 +773,183 @@ function HistoryPanel({ history }) {
     );
 }
 
-function MediaPicker({ state, media, onClose, onUpload }) {
-    const fileRef = useRef(null);
-    const titleId = useId();
-    const list = media.filter((m) => !state.type || m.type === state.type);
-    return (
-        <div className="ca-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-            <div className="ca-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId}>
-                <div className="ca-dialog-head">
-                    <h2 id={titleId}>Media Library</h2>
-                    <button type="button" className="ca-iconbtn" aria-label="Close" onClick={onClose}><Icon name="close" size={16} /></button>
-                </div>
-                <div className="ca-media-grid">
-                    {list.map((m) => (
-                        <button key={m.id} type="button" className="ca-media-item" onClick={() => { state.onSelect(m); onClose(); }}>
-                            <span className="ca-media-preview">{m.url ? <img src={m.url} alt="" /> : <Icon name="image" size={26} />}</span>
-                            <strong>{m.name}</strong>
-                            <small>{m.size}</small>
-                        </button>
-                    ))}
-                    {list.length === 0 && <p className="ca-empty">The library has no images yet.</p>}
-                </div>
-                <div className="ca-dialog-actions">
-                    <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => { if (e.target.files[0]) onUpload(e.target.files[0]); e.target.value = ""; }} />
-                    <button type="button" className="ca-btn-outline" onClick={() => fileRef.current?.click()}><Icon name="upload" size={15} /> Upload new</button>
-                    <button type="button" className="ca-btn-dark" onClick={onClose}>Done</button>
-                </div>
-            </div>
-        </div>
-    );
-}
+/* ---------------------------- LIVE DRAFT PREVIEW --------------------------
+   The real public About page, fed with the current (unsaved) edits, drawn at a
+   fixed device width and scaled down to fit the pane. `focus` is what the
+   editor is working on: "__top", "__ticker", "__bottom" or a section id. */
 
-/* ---------------------- full-page preview (public look) ---------------------- */
-
-const SITE_NAV = ["Home", "About", "People", "Research and Innovation", "Publications", "Facilities", "Engagement", "Contact"];
-const DEVICES = [
-    { key: "desktop", label: "Desktop", width: null },
-    { key: "tablet", label: "Tablet", width: 820 },
-    { key: "mobile", label: "Mobile", width: 390 },
-];
-
-function OrgNode({ node, nodes, depth, nameOf }) {
-    const kids = nodes.filter((n) => parentOf(nodes, n) === node.id);
-    const name = nameOf(node.memberId);
-    const period = node.periodStart || node.periodEnd ? `${node.periodStart || ""}${node.isCurrent ? " to present" : node.periodEnd ? ` to ${node.periodEnd}` : ""}` : "";
-    return (
-        <li className="cv-org-item">
-            <div className={`cv-org-card ${depth === 0 ? "is-root" : ""} ${node.isCurrent ? "" : "is-former"}`}>
-                <span>{node.positionTitle || "Untitled position"}{node.isCurrent ? "" : " (former)"}</span>
-                <b>{name || "Vacant"}</b>
-                {period && <p>{period}</p>}
-            </div>
-            {kids.length > 0 && (
-                <ul className="cv-org-kids">
-                    {kids.map((k) => <OrgNode key={k.id} node={k} nodes={nodes} depth={depth + 1} nameOf={nameOf} />)}
-                </ul>
-            )}
-        </li>
-    );
-}
-
-function PreviewModal({ form: f, media, members, onClose, previewUrl }) {
+function LivePreview({ content, focus, dirty, previewUrl, onClose }) {
     const [device, setDevice] = useState("desktop");
-    const imageOf = (id) => media.find((m) => m.id === id)?.url || null;
-    const nameOf = (id) => members.find((m) => m.id === id)?.name || "";
-    const width = DEVICES.find((d) => d.key === device).width;
+    const [follow, setFollow] = useState(true);
+    const [scale, setScale] = useState(0.5);
+    const [innerH, setInnerH] = useState(0);
+    const boxRef = useRef(null);
+    const innerRef = useRef(null);
+    const width = DEVICES.find((d) => d.key === device).w;
 
+    /* typing stays instant; the heavy page re-renders a beat later */
+    const deferred = useDeferredValue(content);
+    const updating = deferred !== content;
+
+    /* fit the device width into the pane */
+    useLayoutEffect(() => {
+        const box = boxRef.current;
+        if (!box) return undefined;
+        const fit = () => setScale(Math.min(1, box.clientWidth / width) || 0.5);
+        fit();
+        const ro = new ResizeObserver(fit);
+        ro.observe(box);
+        return () => ro.disconnect();
+    }, [width]);
+
+    /* the scaled page does not take its scaled height in layout, so measure it */
     useEffect(() => {
-        const onKey = (e) => e.key === "Escape" && onClose();
-        document.addEventListener("keydown", onKey);
-        const prev = document.body.style.overflow;
-        document.body.style.overflow = "hidden";
-        return () => { document.removeEventListener("keydown", onKey); document.body.style.overflow = prev; };
-    }, [onClose]);
+        const el = innerRef.current;
+        if (!el) return undefined;
+        const measure = () => setInnerH(el.offsetHeight);
+        measure();
+        const ro = new ResizeObserver(measure);
+        ro.observe(el);
+        return () => ro.disconnect();
+    }, [device]);
 
-    const hidden = SECTIONS.filter((s) => !f[s.key].visible).map((s) => s.label);
-    const order = SECTIONS.filter((s) => f[s.key].visible).map((s) => s.key);
-    const num = (key) => pad2(order.indexOf(key) + 1);
-    const heroImg = imageOf(f.overview.mediaId) || imageOf(f.seo.mediaId);
-    const roots = f.organisation.nodes.filter((n) => parentOf(f.organisation.nodes, n) === null);
-    const events = [...f.history.events].sort((a, b) => Number(a.year) - Number(b.year));
-    const awards = [...f.awards.items].sort((a, b) => Number(b.year) - Number(a.year));
-    const areas = STRATEGY_AREAS.filter((a) => f.strategy.items.some((s) => s.area === a.value));
+    /* follow what is being edited */
+    useEffect(() => {
+        if (!follow) return undefined;
+        const t = setTimeout(() => {
+            const box = boxRef.current;
+            if (!box) return;
+            if (focus === "__top") { box.scrollTo({ top: 0, behavior: "smooth" }); return; }
+            if (focus === "__bottom") { box.scrollTo({ top: box.scrollHeight, behavior: "smooth" }); return; }
+            const target = focus === "__ticker" ? box.querySelector(".ab-ticker") : box.querySelector(`section[id="${focus}"]`);
+            if (!target) return;
+            const offset = target.getBoundingClientRect().top - box.getBoundingClientRect().top;
+            box.scrollTo({ top: Math.max(0, box.scrollTop + offset - 52 * scale), behavior: "smooth" });
+        }, 160);
+        return () => clearTimeout(t);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [focus, follow, device]);
+
+    /* links inside the preview must not leave the editor; #section links still scroll */
+    const stop = (e) => {
+        const a = e.target.closest && e.target.closest("a");
+        if (a && !(a.getAttribute("href") || "").startsWith("#")) e.preventDefault();
+    };
 
     return (
-        <div className="cv-overlay" role="dialog" aria-modal="true" aria-label="Page preview">
-            <div className="cv-bar">
-                <div className="cv-bar-left">
-                    <span className="cv-live"><i /> Preview</span>
-                    <small>Your current edits, not the live page.{hidden.length > 0 && ` Hidden: ${hidden.join(", ")}.`}</small>
+        <aside className="ca-preview" aria-label="Live draft preview">
+            <div className="ca-pv-bar">
+                <div className="ca-pv-title">
+                    <span className={`ca-live ${updating ? "is-busy" : ""}`}><i /> Live draft</span>
+                    <small>{updating ? "Updating…" : dirty ? "Showing your unsaved edits" : "Matches the saved draft"}</small>
                 </div>
-                <div className="cv-devices" role="tablist" aria-label="Screen size">
-                    {DEVICES.map((d) => (
-                        <button key={d.key} type="button" role="tab" aria-selected={device === d.key} className={device === d.key ? "is-on" : ""} onClick={() => setDevice(d.key)}>{d.label}</button>
-                    ))}
-                </div>
-                <div className="cv-bar-right">
-                    {previewUrl && <a className="cv-bar-btn" href={previewUrl} target="_blank" rel="noreferrer">Open saved preview</a>}
-                    <button type="button" className="cv-bar-btn" onClick={onClose}>Close <kbd>Esc</kbd></button>
+                <div className="ca-pv-tools">
+                    <div className="ca-seg" role="group" aria-label="Preview width">
+                        {DEVICES.map((d) => (
+                            <button key={d.key} type="button" className={device === d.key ? "is-on" : ""} aria-pressed={device === d.key} title={`${d.label} (${d.w}px)`} onClick={() => setDevice(d.key)}>
+                                <Icon name={d.key} size={16} /><span>{d.label}</span>
+                            </button>
+                        ))}
+                    </div>
+                    <button type="button" className={`ca-iconbtn ${follow ? "is-on" : ""}`} aria-pressed={follow} title={follow ? "Following what you edit" : "Follow what you edit"} onClick={() => setFollow((v) => !v)}><Icon name="target" size={16} /></button>
+                    {previewUrl && <a className="ca-iconbtn" href={previewUrl} target="_blank" rel="noreferrer" title="Open saved preview" aria-label="Open saved preview"><Icon name="external" size={16} /></a>}
+                    <button type="button" className="ca-iconbtn ca-pv-close" onClick={onClose} aria-label="Close preview"><Icon name="close" size={16} /></button>
                 </div>
             </div>
 
-            <div className="cv-stage">
-                <div className={`cv-frame is-${device}`} style={width ? { width } : undefined}>
-                    <div className="cv">
-                        <header className="cv-nav">
-                            <b className="cv-brand"><i />COE-UAS</b>
-                            <nav aria-label="Site (preview)">
-                                {SITE_NAV.map((n) => <span key={n} className={n === "About" ? "is-on" : ""}>{n}</span>)}
-                            </nav>
-                            <span className="cv-nav-cta">Contact us</span>
-                        </header>
-
-                        <section className="cv-hero">
-                            {heroImg && <img className="cv-hero-img" src={heroImg} alt="" />}
-                            <div className="cv-wrap">
-                                <p className="cv-kicker"><span>About</span> The Centre</p>
-                                <h1>{f.seo.title || "About COE-UAS"}</h1>
-                                {f.overview.visible && f.overview.background && <p className="cv-lede">{f.overview.background}</p>}
-                                <div className="cv-hero-links">
-                                    {SECTIONS.filter((s) => f[s.key].visible).map((s) => <span key={s.key}>{s.label}</span>)}
-                                </div>
-                            </div>
-                        </section>
-
-                        {f.overview.visible && (
-                            <section className="cv-sec cv-sec--light">
-                                <div className="cv-wrap">
-                                    <p className="cv-kicker"><span>{num("overview")}</span> About COE-UAS</p>
-                                    <div className="cv-split">
-                                        <div className="cv-vm">
-                                            <div className="cv-box"><small>Vision</small><p>{f.overview.vision}</p></div>
-                                            <div className="cv-box is-dark"><small>Mission</small><p>{f.overview.mission}</p></div>
-                                        </div>
-                                        {f.overview.values.some((v) => v.text.trim()) && (
-                                            <div>
-                                                <h2>Our values</h2>
-                                                <ol className="cv-values">
-                                                    {f.overview.values.filter((v) => v.text.trim()).map((v, i) => <li key={v.id}><span>{pad2(i + 1)}</span>{v.text}</li>)}
-                                                </ol>
-                                            </div>
-                                        )}
-                                    </div>
-                                </div>
-                            </section>
-                        )}
-
-                        {f.history.visible && (
-                            <section className="cv-sec cv-sec--dark">
-                                <div className="cv-wrap">
-                                    <p className="cv-kicker"><span>{num("history")}</span> {YEAR_MIN} to {YEAR_MAX}</p>
-                                    <h2>History and Milestones</h2>
-                                    {f.history.intro && <p className="cv-lede">{f.history.intro}</p>}
-                                    <ol className="cv-timeline">
-                                        {events.map((ev) => {
-                                            const img = imageOf(ev.mediaId);
-                                            return (
-                                                <li key={ev.id} className={ev.isMajor ? "is-major" : ""}>
-                                                    <time>{ev.year}</time>
-                                                    <div>
-                                                        <h3>{ev.title || "Untitled milestone"}</h3>
-                                                        {ev.description && <p>{ev.description}</p>}
-                                                        {img && <img src={img} alt="" />}
-                                                    </div>
-                                                </li>
-                                            );
-                                        })}
-                                    </ol>
-                                </div>
-                            </section>
-                        )}
-
-                        {f.organisation.visible && (
-                            <section className="cv-sec cv-sec--light">
-                                <div className="cv-wrap">
-                                    <p className="cv-kicker"><span>{num("organisation")}</span> Structure</p>
-                                    <h2>Organisation and Leadership</h2>
-                                    {f.organisation.intro && <p className="cv-lede">{f.organisation.intro}</p>}
-                                    <ul className="cv-org">
-                                        {roots.map((n) => <OrgNode key={n.id} node={n} nodes={f.organisation.nodes} depth={0} nameOf={nameOf} />)}
-                                    </ul>
-                                </div>
-                            </section>
-                        )}
-
-                        {f.strategy.visible && (
-                            <section className="cv-sec cv-sec--accent">
-                                <div className="cv-wrap">
-                                    <p className="cv-kicker"><span>{num("strategy")}</span> Direction</p>
-                                    <h2>Strategy and Development</h2>
-                                    {f.strategy.intro && <p className="cv-lede">{f.strategy.intro}</p>}
-                                    <div className="cv-areas">
-                                        {areas.map((a) => (
-                                            <div key={a.value} className="cv-area">
-                                                <h3>{a.label}</h3>
-                                                <ul>
-                                                    {f.strategy.items.filter((s) => s.area === a.value).map((s) => (
-                                                        <li key={s.id}><b>{s.title || "Untitled item"}</b>{s.description && <p>{s.description}</p>}</li>
-                                                    ))}
-                                                </ul>
-                                            </div>
-                                        ))}
-                                    </div>
-                                </div>
-                            </section>
-                        )}
-
-                        {f.awards.visible && (
-                            <section className="cv-sec cv-sec--light">
-                                <div className="cv-wrap">
-                                    <p className="cv-kicker"><span>{num("awards")}</span> Recognition</p>
-                                    <h2>Awards and Recognition</h2>
-                                    {f.awards.intro && <p className="cv-lede">{f.awards.intro}</p>}
-                                    <ul className="cv-awards">
-                                        {awards.map((a) => {
-                                            const img = imageOf(a.mediaId);
-                                            return (
-                                                <li key={a.id} className="cv-award">
-                                                    {img && <img src={img} alt="" />}
-                                                    <small>{a.year} · {labelOf(AWARD_TYPES, a.type)}</small>
-                                                    <h3>{a.title || "Untitled award"}</h3>
-                                                    <span>{a.awardingBody}</span>
-                                                    <em>{a.scope === "member" ? nameOf(a.memberId) || "Member" : "COE-UAS"}</em>
-                                                    {a.description && <p>{a.description}</p>}
-                                                </li>
-                                            );
-                                        })}
-                                    </ul>
-                                </div>
-                            </section>
-                        )}
-
-                        <footer className="cv-foot">
-                            <div className="cv-wrap">
-                                <h2>Work with us</h2>
-                                <span className="cv-nav-cta">Contact us</span>
-                            </div>
-                        </footer>
+            <div className="ca-pv-box" ref={boxRef} onClickCapture={stop}>
+                <div className="ca-pv-sizer" style={{ width: width * scale, height: innerH ? innerH * scale : undefined }}>
+                    <div className="ca-pv-page" ref={innerRef} style={{ width, transform: `scale(${scale})` }}>
+                        <PublicAbout content={deferred} />
                     </div>
                 </div>
             </div>
-        </div>
+
+            <div className="ca-pv-foot">
+                <span>{width}px wide · {Math.round(scale * 100)}%</span>
+                <span>Links are switched off here</span>
+            </div>
+        </aside>
     );
 }
+
+/* -------------------------------- sample data ----------------------------- */
+
+const sampleMeta = {
+    status: "published",
+    publishedAt: minsAgo(60 * 26),
+    scheduledAt: null,
+    hasUnpublishedChanges: false,
+    updatedBy: "Aisyah Rahman",
+    updatedAt: minsAgo(60 * 26),
+};
+
+const sampleHistory = [
+    { id: 3, user: "Aisyah Rahman", action: "PUBLISH", label: "About page", at: minsAgo(60 * 26), changes: [{ field: "History and milestones", from: "Previous version", to: "Updated" }] },
+    { id: 2, user: "Aisyah Rahman", action: "UPDATE", label: "History and milestones", at: minsAgo(60 * 27), changes: [] },
+    { id: 1, user: "Hafiz Roslan", action: "CREATE", label: "Awards and recognition", at: minsAgo(60 * 24 * 6), changes: [] },
+];
 
 /* -------------------------------- the page -------------------------------- */
 
 export default function AdminCOEUASAbout() {
-    const { props, url } = usePage();
+    const { props } = usePage();
     const live = Boolean(props.about?.content);
     const dialogTitleId = useId();
 
     const seed = useRef(
         live
-            ? { content: props.about.content, meta: props.about.meta, catalog: props.about.catalog, history: props.about.history || [] }
-            : { content: sampleContent, meta: sampleMeta, catalog: sampleCatalog, history: sampleHistory }
+            ? { content: normalize(props.about.content), meta: props.about.meta || sampleMeta, history: props.about.history || [] }
+            : { content: normalize(defaultAboutContent), meta: sampleMeta, history: sampleHistory }
     ).current;
 
     const [saved, setSaved] = useState(() => clone(seed.content));
     const [form, setForm] = useState(() => clone(seed.content));
     const [meta, setMeta] = useState(seed.meta);
     const [localHistory, setLocalHistory] = useState(seed.history);
-    const [mediaList, setMediaList] = useState(seed.catalog?.media || []);
-
     const history = live ? props.about.history || [] : localHistory;
 
     const [tab, setTab] = useState("content");
-    const [active, setActive] = useState(() => {
-        const wanted = props.section || SECTIONS.find((s) => (url || "").includes(`/about/${s.route}`))?.route;
-        const i = SECTIONS.findIndex((s) => s.route === wanted);
-        return i >= 0 ? i : 0;
-    });
+    const [active, setActive] = useState(() => (props.section && seed.content.sections.some((s) => s.id === props.section) ? `sec:${props.section}` : "hero"));
+    const [openBlocks, setOpenBlocks] = useState({});
     const [submitted, setSubmitted] = useState(false);
     const [busy, setBusy] = useState(false);
     const [dialog, setDialog] = useState(null); // { type: publish | schedule | unpublish | delete, ... }
-    const [picker, setPicker] = useState(null);
-    const [preview, setPreview] = useState(false);
+    const [showPreview, setShowPreview] = useState(() => typeof window === "undefined" || window.innerWidth >= 1100);
     const [menu, setMenu] = useState(false);
     const [toast, setToast] = useState(null);
     const [scheduleAt, setScheduleAt] = useState("");
     const busyRef = useRef(false);
     const menuRef = useRef(null);
 
-    /* when the sidebar link changes (e.g. About -> History), follow it */
-    useEffect(() => {
-        const wanted = props.section || SECTIONS.find((s) => (url || "").includes(`/about/${s.route}`))?.route;
-        const i = SECTIONS.findIndex((s) => s.route === wanted);
-        if (i >= 0) { setActive(i); setTab("content"); }
-    }, [props.section, url]);
-
-    /* live mode: follow what Laravel sends back after each save */
     useEffect(() => { if (live) setMeta(props.about.meta); }, [live, props.about?.meta]);
 
     const dirty = useMemo(() => !sameJson(form, saved), [form, saved]);
     const allErrors = useMemo(() => validate(form), [form]);
     const errors = useMemo(() => ({ ...(props.errors || {}), ...(submitted ? allErrors : {}) }), [props.errors, submitted, allErrors]);
-    const errorCountFor = (key) => Object.keys(errors).filter((k) => sectionOfKey(k) === key).length;
+    const errorCount = (prefix) => Object.keys(errors).filter((k) => k === prefix || k.startsWith(`${prefix}.`)).length;
     const totalErrors = Object.keys(allErrors).length;
 
-    const changedKeys = useMemo(() => [...SECTIONS.map((s) => s.key), "seo"].filter((k) => !sameJson(form[k], saved[k])), [form, saved]);
-    const changedLabels = changedKeys.map((k) => (k === "seo" ? "Page settings" : SECTIONS.find((s) => s.key === k).label));
+    /* what changed since the last save: drives the dots, the save bar and the publish dialog */
+    const changes = useMemo(() => {
+        const out = [];
+        if (!sameJson(form.hero, saved.hero)) out.push({ key: "hero", label: "Hero and at a glance" });
+        if (!sameJson(form.ticker, saved.ticker)) out.push({ key: "ticker", label: "Ticker" });
+        if (form.footer !== saved.footer || form.mediaBase !== saved.mediaBase || !!form.showSlotHints !== !!saved.showSlotHints) out.push({ key: "footer", label: "Footer and images" });
+        form.sections.forEach((s) => {
+            const o = saved.sections.find((x) => x.id === s.id);
+            if (!o || !sameJson(s, o)) out.push({ key: `sec:${s.id}`, label: `${plain(s.title) || s.id}${o ? "" : " (new)"}` });
+        });
+        saved.sections.forEach((o) => { if (!form.sections.some((s) => s.id === o.id)) out.push({ key: `del:${o.id}`, label: `${plain(o.title) || o.id} (removed)` }); });
+        const common = (arr, other) => arr.filter((s) => other.some((x) => x.id === s.id)).map((s) => s.id).join();
+        if (common(form.sections, saved.sections) !== common(saved.sections, form.sections)) out.push({ key: "order", label: "Section order" });
+        return out;
+    }, [form, saved]);
+    const changedLabels = changes.map((c) => c.label);
+    const changedKeys = changes.map((c) => c.key);
     const unpublished = dirty || meta.hasUnpublishedChanges;
+
+    const files = useMemo(() => [...new Set([...collectFiles(form), ...(props.about?.files || [])])].sort(), [form, props.about?.files]);
 
     useEffect(() => {
         if (!toast) return undefined;
@@ -1049,7 +963,7 @@ export default function AdminCOEUASAbout() {
         return () => document.removeEventListener("mousedown", close);
     }, []);
 
-    /* warn before leaving with unsaved changes (moving between the five About links is allowed: same page) */
+    /* warn before leaving with unsaved changes */
     useEffect(() => {
         const beforeUnload = (e) => { if (dirty) { e.preventDefault(); e.returnValue = ""; } };
         window.addEventListener("beforeunload", beforeUnload);
@@ -1062,22 +976,44 @@ export default function AdminCOEUASAbout() {
         return () => { window.removeEventListener("beforeunload", beforeUnload); if (typeof off === "function") off(); };
     }, [dirty]);
 
+    /* Esc closes the full-screen preview on small screens */
+    useEffect(() => {
+        if (!showPreview) return undefined;
+        const onKey = (e) => { if (e.key === "Escape" && window.innerWidth < 1100 && !dialog) setShowPreview(false); };
+        document.addEventListener("keydown", onKey);
+        return () => document.removeEventListener("keydown", onKey);
+    }, [showPreview, dialog]);
+
     const edit = (fn) => setForm((f) => { const copy = clone(f); fn(copy); return copy; });
+    const put = (path, value, drop) => edit((d) => {
+        setIn(d, path, value);
+        if (drop && value === "") delete getIn(d, path.slice(0, -1))[path[path.length - 1]];
+    });
     const askDelete = (info) => setDialog({ type: "delete", ...info });
-    const pickMedia = (opts) => setPicker(opts);
+    const toggleBlock = (id, force) => setOpenBlocks((o) => ({ ...o, [id]: force === undefined ? !o[id] : force }));
     const finishBusy = () => { setBusy(false); busyRef.current = false; };
 
-    const addHistory = (action, label, changes = []) =>
-        setLocalHistory((h) => [{ id: Date.now(), user: "You", action, label, at: new Date().toISOString(), changes }, ...h]);
+    const addHistory = (action, label, list = []) =>
+        setLocalHistory((h) => [{ id: Date.now(), user: "You", action, label, at: new Date().toISOString(), changes: list }, ...h]);
     const diffs = () => changedLabels.map((l) => ({ field: l, from: "Previous version", to: "Updated" }));
+
+    const addSection = () => {
+        const id = uid();
+        edit((d) => { d.sections.push({ id, nav: "", eyebrow: "", title: "New *section*", lede: "", tone: "light", blocks: [] }); });
+        setActive(`sec:${id}`);
+        setTab("content");
+    };
 
     const jumpToFirstError = () => {
         const first = Object.keys(allErrors)[0];
         if (!first) return;
-        const key = sectionOfKey(first);
-        if (key === "seo") setTab("seo");
-        else { setTab("content"); setActive(SECTIONS.findIndex((s) => s.key === key)); }
-        setTimeout(() => document.querySelector(".ca-field.has-error")?.scrollIntoView({ behavior: "smooth", block: "center" }), 120);
+        const [head, id, blockId] = first.split(".");
+        setTab("content");
+        if (head === "sec") {
+            setActive(`sec:${id}`);
+            if (blockId && blockId !== "id" && blockId !== "title") toggleBlock(blockId, true);
+        } else setActive(head);
+        setTimeout(() => document.querySelector(".ca-field.has-error")?.scrollIntoView({ behavior: "smooth", block: "center" }), 150);
     };
 
     /* ---- actions ---- */
@@ -1087,7 +1023,7 @@ export default function AdminCOEUASAbout() {
         const done = () => {
             setSaved(clone(form));
             setMeta((m) => ({ ...m, hasUnpublishedChanges: m.status === "published" ? true : m.hasUnpublishedChanges, updatedBy: "You", updatedAt: new Date().toISOString() }));
-            if (!live) addHistory("UPDATE", changedLabels.join(", ") || "About COE-UAS", diffs());
+            if (!live) addHistory("UPDATE", changedLabels.join(", ") || "About page", diffs());
             setToast({ tone: "ok", text: totalErrors ? `Draft saved. ${totalErrors} field${totalErrors === 1 ? "" : "s"} still need attention before you can publish.` : "Draft saved. Visitors still see the published version." });
             finishBusy();
         };
@@ -1123,7 +1059,7 @@ export default function AdminCOEUASAbout() {
                 updatedBy: "You",
                 updatedAt: now,
             }));
-            if (!live) addHistory(type === "unpublish" ? "UNPUBLISH" : "PUBLISH", "About COE-UAS", type === "unpublish" ? [] : diffs());
+            if (!live) addHistory(type === "unpublish" ? "UNPUBLISH" : "PUBLISH", "About page", type === "unpublish" ? [] : diffs());
             setDialog(null);
             setSubmitted(false);
             setToast({ tone: "ok", text: type === "publish" ? "Published. Visitors now see these changes." : type === "schedule" ? `Scheduled for ${formatDate(at)}.` : "Unpublished. The About page is no longer public." });
@@ -1139,18 +1075,22 @@ export default function AdminCOEUASAbout() {
 
     const confirmDelete = () => {
         dialog.onConfirm();
-        if (!live) addHistory("DELETE", `${SECTIONS[active].label}: ${dialog.what}`, [{ field: "Moved to Trash", from: dialog.what, to: "(deleted)" }]);
+        if (!live) addHistory("DELETE", dialog.what, [{ field: "Moved to Trash", from: dialog.what, to: "(deleted)" }]);
         setToast({ tone: "ok", text: `“${dialog.what}” moved to Trash. It leaves the About page when you publish.` });
         setDialog(null);
     };
 
-    const uploadMedia = (file) => {
-        const local = { id: Date.now(), name: file.name, type: "image", alt: "", size: `${(file.size / 1048576).toFixed(1)} MB`, url: URL.createObjectURL(file) };
+    const upload = (file, done) => {
         if (live) {
-            router.post(ENDPOINTS.upload, { file }, { forceFormData: true, preserveScroll: true, onSuccess: () => setToast({ tone: "ok", text: `${file.name} uploaded.` }), onError: () => setToast({ tone: "error", text: "The upload failed. Try a smaller image." }) });
+            router.post(ENDPOINTS.upload, { file }, {
+                forceFormData: true,
+                preserveScroll: true,
+                onSuccess: (page) => { done(page?.props?.uploaded || file.name); setToast({ tone: "ok", text: `${file.name} uploaded.` }); },
+                onError: () => setToast({ tone: "error", text: "The upload failed. Try a smaller image." }),
+            });
         } else {
-            setMediaList((m) => [local, ...m]);
-            setToast({ tone: "ok", text: `${file.name} added (sample data, not stored).` });
+            done(file.name);
+            setToast({ tone: "ok", text: `${file.name} chosen (sample data, not stored).` });
         }
     };
 
@@ -1161,21 +1101,41 @@ export default function AdminCOEUASAbout() {
         return () => window.removeEventListener("keydown", onKey);
     });
 
-    const media = live ? props.about.catalog?.media || mediaList : mediaList;
-    const members = (live ? props.about.catalog?.members : seed.catalog?.members) || [];
-    const ctx = { form, edit, errors, media, members, askDelete, pickMedia };
-    const Editor = [OverviewEditor, HistoryEditor, OrganisationEditor, StrategyEditor, AwardsEditor][active];
+    const ctx = { form, saved, edit, put, errors, askDelete, openBlocks, toggleBlock, setActive, upload };
+
+    const si = active.startsWith("sec:") ? form.sections.findIndex((s) => `sec:${s.id}` === active) : -1;
+    let panel;
+    if (active === "ticker") panel = <TickerEditor />;
+    else if (active === "footer") panel = <FooterEditor />;
+    else if (si >= 0) panel = <SectionEditor si={si} />;
+    else panel = <HeroEditor />;
+
+    /* what the preview should scroll to */
+    const focus = active === "ticker" ? "__ticker" : active === "footer" ? "__bottom" : si >= 0 ? form.sections[si].id : "__top";
+
+    const railItem = (key, no, label, hint, errs) => (
+        <li key={key}>
+            <button type="button" className={`ca-rail-item ${active === key ? "is-active" : ""}`} aria-current={active === key ? "true" : undefined} onClick={() => setActive(key)}>
+                <span className="ca-rail-no">{no}</span>
+                <span className="ca-rail-text"><strong>{label}</strong><small>{hint}</small></span>
+                {errs > 0 ? <span className="ca-badge-error" title={`${errs} to fix`}>{errs}</span> : changedKeys.includes(key) ? <span className="ca-dot" title="Edited" /> : null}
+            </button>
+        </li>
+    );
 
     const statusTone = meta.status === "published" ? "ok" : meta.status === "scheduled" ? "warn" : "off";
     const statusText = meta.status === "published" ? "Published" : meta.status === "scheduled" ? `Scheduled · ${formatDate(meta.scheduledAt)}` : "Draft";
+    const previewOn = showPreview && tab === "content";
 
     return (
         <Ctx.Provider value={ctx}>
             <div className="coeuas-about">
+                <datalist id="ca-files">{files.map((f) => <option key={f} value={f} />)}</datalist>
+
                 <div className="ca-heading">
                     <div>
                         <h1>About COE-UAS</h1>
-                        <p>Create, update and remove everything visitors read in the About section of the COE-UAS website.</p>
+                        <p>Create, update, hide and remove everything visitors read on the About page. The live draft on the right shows each edit as you make it.</p>
                         <div className="ca-status">
                             <span className={`ca-pill is-${statusTone}`}>{statusText}</span>
                             {unpublished && meta.status !== "draft" && <span className="ca-pill is-warn">{dirty ? "Unsaved changes" : "Changes not published yet"}</span>}
@@ -1184,7 +1144,9 @@ export default function AdminCOEUASAbout() {
                     </div>
 
                     <div className="ca-actions">
-                        <button type="button" className="ca-btn-outline" onClick={() => setPreview(true)}><Icon name="eye" size={16} /> Preview</button>
+                        <button type="button" className={`ca-btn-outline ${previewOn ? "is-on" : ""}`} aria-pressed={previewOn} onClick={() => { setTab("content"); setShowPreview((v) => (tab === "content" ? !v : true)); }}>
+                            <Icon name={previewOn ? "eyeoff" : "eye"} size={16} /> {previewOn ? "Hide preview" : "Show preview"}
+                        </button>
                         <button type="button" className="ca-btn-outline" onClick={saveDraft} disabled={!dirty || busy}><Icon name="save" size={16} /> {busy && !dialog ? "Saving..." : "Save draft"}</button>
                         <button type="button" className="ca-btn-dark" onClick={() => startAction("publish")} disabled={busy || (!unpublished && meta.status === "published")}>
                             <span className="ca-btn-icon"><Icon name="upload" size={16} /></span> Publish
@@ -1203,50 +1165,51 @@ export default function AdminCOEUASAbout() {
                 </div>
 
                 {!live && (
-                    <p className="ca-note"><Icon name="alert" size={16} /><span>Sample data. Every control works, but nothing is stored until your controller sends the <b>about</b> prop.</span></p>
+                    <p className="ca-note"><Icon name="alert" size={16} /><span>Sample data from <b>aboutContent.js</b>. Every control works, but nothing is stored until your controller sends the <b>about</b> prop.</span></p>
                 )}
 
                 <div className="ca-tabs" role="tablist" aria-label="About page editor">
-                    {[["content", "Content"], ["seo", "Page settings"], ["history", "History"]].map(([key, label]) => (
+                    {[["content", "Content"], ["history", "History"]].map(([key, label]) => (
                         <button key={key} type="button" role="tab" aria-selected={tab === key} className={tab === key ? "is-active" : ""} onClick={() => setTab(key)}>
                             {label}
-                            {key === "seo" && errorCountFor("seo") > 0 && <span className="ca-badge-error">{errorCountFor("seo")}</span>}
                             {key === "history" && <span className="ca-badge">{history.length}</span>}
                         </button>
                     ))}
                 </div>
 
                 {tab === "content" && (
-                    <div className="ca-layout">
-                        <nav className="ca-rail" aria-label="About page sections">
+                    <div className={`ca-layout ${previewOn ? "has-preview" : ""}`}>
+                        <nav className="ca-rail" aria-label="About page parts">
                             <ol>
-                                {SECTIONS.map((s, i) => {
-                                    const errs = errorCountFor(s.key);
-                                    const visible = form[s.key].visible;
-                                    return (
-                                        <li key={s.key}>
-                                            <button type="button" className={`ca-rail-item ${active === i ? "is-active" : ""}`} aria-current={active === i ? "true" : undefined} onClick={() => setActive(i)}>
-                                                <span className="ca-rail-no">{i + 1}</span>
-                                                <span className="ca-rail-text">
-                                                    <strong>{s.label}</strong>
-                                                    <small>{visible ? s.hint : "Hidden from the page"}</small>
-                                                </span>
-                                                {errs > 0 ? <span className="ca-badge-error" title={`${errs} to fix`}>{errs}</span> : changedKeys.includes(s.key) ? <span className="ca-dot" title="Edited" /> : null}
-                                            </button>
-                                        </li>
-                                    );
-                                })}
+                                <li className="ca-rail-group">Top of the page</li>
+                                {railItem("hero", "H", "Hero and at a glance", "Title, buttons, photo, numbers", errorCount("hero"))}
+                                {railItem("ticker", "T", "Ticker", form.ticker.length ? `${form.ticker.length} words` : "Hidden", errorCount("ticker"))}
+                                <li className="ca-rail-group">Sections</li>
+                                {form.sections.map((s, i) => railItem(`sec:${s.id}`, i + 1, s.nav || plain(s.title) || "Untitled", s.visible === false ? "Hidden from the page" : s.nav ? "In the menu" : "Not in the menu", errorCount(`sec.${s.id}`)))}
+                                <li className="ca-rail-add"><button type="button" className="ca-btn-small" onClick={addSection}><Icon name="plus" size={15} /> Add section</button></li>
+                                <li className="ca-rail-group">Bottom of the page</li>
+                                {railItem("footer", "F", "Footer and images", "Footer text, image folder", errorCount("footer"))}
                             </ol>
                         </nav>
-                        <div className="ca-panel" key={active}><Editor /></div>
+
+                        <div className="ca-panel" key={active}>{panel}</div>
+
+                        {previewOn && (
+                            <LivePreview
+                                content={form}
+                                focus={focus}
+                                dirty={dirty}
+                                previewUrl={props.about?.previewUrl}
+                                onClose={() => setShowPreview(false)}
+                            />
+                        )}
                     </div>
                 )}
-                {tab === "seo" && <SeoPanel />}
                 {tab === "history" && <HistoryPanel history={history} />}
 
                 {dirty && (
                     <div className="ca-savebar" role="region" aria-label="Unsaved changes">
-                        <span className="ca-savebar-text"><i /> {changedLabels.length} section{changedLabels.length === 1 ? "" : "s"} edited, not saved</span>
+                        <span className="ca-savebar-text"><i /> {changes.length} part{changes.length === 1 ? "" : "s"} edited, not saved</span>
                         <div>
                             <button type="button" className="ca-btn-ghost" onClick={() => { setForm(clone(saved)); setSubmitted(false); setToast({ tone: "info", text: "Changes discarded." }); }} disabled={busy}>Discard</button>
                             <button type="button" className="ca-btn-accent" onClick={saveDraft} disabled={busy}>{busy ? "Saving..." : "Save draft"}</button>
@@ -1259,7 +1222,7 @@ export default function AdminCOEUASAbout() {
                         <div className="ca-dialog ca-small" role="alertdialog" aria-modal="true" aria-labelledby={dialogTitleId}>
                             <span className="ca-dialog-icon is-danger"><Icon name="trash" size={22} /></span>
                             <h2 id={dialogTitleId}>Delete “{dialog.what}”?</h2>
-                            <p>{dialog.note ? `${dialog.note} ` : ""}It moves to Deleted content, where only the Super Admin can restore or purge it. It disappears from the About page when you publish.</p>
+                            <p>{dialog.note ? `${dialog.note} ` : ""}It moves to Deleted content, where only the Super Admin can restore or purge it. It disappears from the About page when you publish. To keep it but hide it, use the Shown switch instead.</p>
                             <div className="ca-dialog-actions">
                                 <button type="button" className="ca-btn-outline" onClick={() => setDialog(null)} autoFocus>Keep it</button>
                                 <button type="button" className="ca-btn-danger" onClick={confirmDelete}><Icon name="trash" size={15} /> Move to Trash</button>
@@ -1274,7 +1237,7 @@ export default function AdminCOEUASAbout() {
                             <span className={`ca-dialog-icon ${dialog.type === "unpublish" ? "is-danger" : ""}`}><Icon name={dialog.type === "schedule" ? "clock" : dialog.type === "unpublish" ? "unlink" : "upload"} size={22} /></span>
                             <h2 id={dialogTitleId}>{dialog.type === "publish" ? "Publish the About page?" : dialog.type === "schedule" ? "Schedule publication" : "Unpublish the About page?"}</h2>
                             {dialog.type === "unpublish" ? (
-                                <p>Visitors will no longer see the About section until you publish it again. Nothing is deleted.</p>
+                                <p>Visitors will no longer see the About page until you publish it again. Nothing is deleted.</p>
                             ) : (
                                 <>
                                     <p>{dialog.type === "publish" ? "Visitors will see your changes straight away." : "Your changes go live automatically at the time you choose."}</p>
@@ -1300,9 +1263,6 @@ export default function AdminCOEUASAbout() {
                         </div>
                     </div>
                 )}
-
-                {picker && <MediaPicker state={picker} media={media} onClose={() => setPicker(null)} onUpload={uploadMedia} />}
-                {preview && <PreviewModal form={form} media={media} members={members} previewUrl={props.about?.previewUrl} onClose={() => setPreview(false)} />}
 
                 {toast && (
                     <div className={`ca-toast is-${toast.tone}`} role="status">

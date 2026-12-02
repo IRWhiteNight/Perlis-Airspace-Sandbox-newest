@@ -1,209 +1,101 @@
-import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import { router, usePage } from "@inertiajs/react";
+import { defaultPeopleContent, photoUrl, IMG } from "../../data/COEUAS-data/peopleContent";
 import "../../../css/admin-COEUAS-css/admin-people.css";
 
 /* ====================================================================
-   COE-UAS ADMIN → PEOPLE EDITOR                  /admin/coeuas/people/*
+   COE-UAS ADMIN → PEOPLE PAGE EDITOR              /admin/coeuas/people
 
-   Site map 1.3 (COE-UAS workspace → "People"), one editor for all four modules:
-     1  Member categories and directory         → member_categories + members      (/people/members)
-     2  Member profile (13 sections)            → members + member_roles + link tables (/people/profiles?member=ID)
-     3  Postdoctoral researchers                → postdoctoral_researchers + postdoc_mentorships (/people/postdoctoral)
-     4  Postgraduate students and supervision   → postgraduate_students + student_supervisions  (/people/postgraduate)
-   Use case 2.3: "Manage Member Categories", "Manage Member Profile (13 sections)",
-   "Manage Postdoctoral Researchers", "Manage Postgraduate Students", "Feature Members on Home".
-   Common screens: list with search / filter / sort, create / edit, preview, publish / unpublish,
-   delete to Trash, History tab (audit_logs).
+   Editor on the left, LIVE DRAFT PREVIEW on the right.
+   Every keystroke updates the preview. The preview follows what you edit:
+   open a person and it scrolls to their card, switch tab or click into a
+   section and it scrolls to that part of the page.
 
-   THE 13 PROFILE SECTIONS (the document gives the number, not the names; these come from the ERD):
-     1 Identity and status            members (name, slug, category, designation, coe_role, membership, status, photo)
-     2 Biography                      members.biography
-     3 Qualifications                 members.qualifications
-     4 Expertise and research interests
-     5 Contact and academic profiles  email, scopus / scholar / orcid
-     6 Professional roles             member_roles
-     7 Supervision and mentoring      student_supervisions + postdoc_mentorships (read only here, edited on the student / postdoc cards)
-     8 Research groups                research_group_members
-     9 Research projects              project_members
-    10 Research grants                grant_members
-    11 Innovation and IP              innovation_members
-    12 Linkages and affiliations      member_linkages
-    13 Publications, citations, awards  publication_authors, citation_profiles, awards (read only; managed in their own modules)
+   The public People page is driven by one object (peopleContent.js →
+   defaultPeopleContent), so this editor reads and writes that same object:
 
-   ONE ADDITION TO THE ERD: members, postgraduate_students and postdoctoral_researchers have no
-   draft / published column. This page uses `isPublished` (BOOLEAN) on all three so the "draft, preview
-   and publish" screen works. Add the column, or map it to your own status field.
+     settings     showSlotHints
+     sections     order, visible, tone, nav, label
+     hero         eyebrow, headline lines, highlight, lead, image, buttons, caption, stats
+     ticker       scrolling words
+     groups       id, tab, label, tag
+     people       ONE list: id, group, name, role, area, bio, topic, tag, photo, supervisor
+     supervision  { supervisorGroups: ["fellow"], studentGroups: ["postgrad"] }
+     leadership / directory / early / cta   section copy
 
-   SAMPLE DATA: the page works today (changes stay on screen only). Return an Inertia prop named
-   `people` and it switches to LIVE mode:
+   Tabs: People · Groups · Hero · Sections · Join us and ticker · History
+
+   SAMPLE MODE (default): starts from defaultPeopleContent, every control works,
+   nothing is stored. LIVE MODE: return an Inertia prop named `people`:
 
    Inertia::render('admin-COEUAS/AdminCOEUASPeople', [
-       'view' => 'members',        // optional: members | profiles | postdoctoral | postgraduate
-       'memberId' => null,         // optional: member to open in the profile editor
        'people' => [
-           'data'    => ['categories' => [], 'members' => [], 'postdocs' => [], 'students' => []], // same shape as `sampleData`
-           'catalog' => [...],     // media, groups, projects, grants, innovations, linkages, publications, citations, awards
-           'history' => [...],     // audit_logs rows
+           'content'    => [...],   // same shape as defaultPeopleContent (send the whole object)
+           'history'    => [...],   // audit_logs rows: id, user, action, label, at, changes[]
            'previewUrl' => 'https://...',
        ],
    ]);
 
-   Send the same prop for all four sidebar routes. Save sends only the collections that changed:
-   PUT /admin/coeuas/people  { categories?, members?, postdocs?, students? }
-   The controller must write audit_logs and soft-delete (deleted_at) removed records.
+   Save:   PUT  /admin/coeuas/people   { content }
+   Upload: POST /admin/coeuas/media/upload   (multipart "file"; the controller should
+           store it under public/images/coe-uas/people/ and flash back the path)
+   Arrays are replaced whole by the public page's merge(), so always send full arrays.
 ==================================================================== */
 
 const BASE = "/admin/coeuas"; // keep in sync with coeuasRoutes.js
-const ENDPOINTS = {
-    save: `${BASE}/people`,
-    upload: `${BASE}/media/upload`,
-};
+const ENDPOINTS = { save: `${BASE}/people`, upload: `${BASE}/media/upload` };
 
-const VIEWS = [
-    { key: "members", route: "members", label: "Member categories and directory", title: "Members", text: "Organise members into categories and control who appears on the website." },
-    { key: "profiles", route: "profiles", label: "Member profile", title: "Member profile", text: "Edit one member across all 13 profile sections." },
-    { key: "postdoctoral", route: "postdoctoral", label: "Postdoctoral researchers", title: "Postdoctoral researchers", text: "Current and former postdoctoral researchers and their mentors." },
-    { key: "postgraduate", route: "postgraduate", label: "Postgraduate students and supervision", title: "Postgraduate students", text: "PhD and Masters students, alumni and who supervises them." },
+const TABS = [
+    { key: "people", label: "People" },
+    { key: "groups", label: "Categories" },
+    { key: "hero", label: "Top of page" },
+    { key: "sections", label: "Page layout" },
+    { key: "join", label: "Bottom of page" },
+    { key: "history", label: "History" },
 ];
 
-const PROFILE_SECTIONS = [
-    { label: "Identity and status", hint: "Name, category, photo" },
-    { label: "Biography", hint: "Short life story" },
-    { label: "Qualifications", hint: "Degrees and certificates" },
-    { label: "Expertise and interests", hint: "What they work on" },
-    { label: "Contact and academic profiles", hint: "Email, Scopus, ORCID" },
-    { label: "Professional roles", hint: "Committees, appointments" },
-    { label: "Supervision and mentoring", hint: "Students and postdocs" },
-    { label: "Research groups", hint: "Group membership" },
-    { label: "Research projects", hint: "Projects they work on" },
-    { label: "Research grants", hint: "Grants they hold" },
-    { label: "Innovation and IP", hint: "Patents and prototypes" },
-    { label: "Linkages and affiliations", hint: "Industry and partners" },
-    { label: "Publications, citations, awards", hint: "From other modules" },
+/* which part of the public page each tab edits (the preview scrolls there) */
+const TAB_SEC = { people: "directory", groups: "directory", hero: "hero", sections: "leadership", join: "cta" };
+
+const TONES = [
+    { value: "dark", label: "Dark" },
+    { value: "navy", label: "Navy" },
+    { value: "light", label: "Light" },
+    { value: "blue", label: "Blue" },
+];
+const STAT_KINDS = [
+    { value: "all", label: "Count everyone" },
+    { value: "group", label: "Count one group" },
+    { value: "value", label: "Fixed number" },
 ];
 
-/* enums from the ERD */
-const MEMBER_STATUS = [{ value: "active", label: "Active" }, { value: "former", label: "Former" }];
-const ROLE_TYPES = [
-    { value: "professional_body", label: "Professional body" },
-    { value: "committee", label: "Committee" },
-    { value: "appointment", label: "Appointment" },
-];
-const LEVELS = [{ value: "PhD", label: "PhD" }, { value: "Masters", label: "Masters" }];
-const STUDENT_STATUS = [{ value: "current", label: "Current" }, { value: "graduated", label: "Graduated" }];
-const POSTDOC_STATUS = [{ value: "current", label: "Current" }, { value: "former", label: "Former" }];
-const SUPERVISION_ROLES = [{ value: "main", label: "Main supervisor" }, { value: "co", label: "Co-supervisor" }, { value: "advisor", label: "Advisor" }];
-
-const LIMITS = { featured: 8, page: 10 };
-const YEAR_MIN = 1980;
-const YEAR_MAX = new Date().getFullYear() + 1;
-
+const LIMITS = { page: 10, ticker: 14, headline: 3 };
+const DRAFT_KEY = "coeuas-people-draft";
+const HELP_KEY = "coeuas-people-help";
 const MIN = 60 * 1000;
 const NOW = Date.now();
 const minsAgo = (m) => new Date(NOW - m * MIN).toISOString();
 let counter = 0;
-const uid = () => `n${Date.now().toString(36)}${(counter += 1)}`;
-
-/* ------------------------------ sample data ------------------------------ */
-
-const blankLinks = () => ({ groups: [], projects: [], grants: [], innovations: [], linkages: [] });
-
-const sampleData = {
-    categories: [
-        { id: 1, name: "Core researchers", slug: "core-researchers" },
-        { id: 2, name: "Associate members", slug: "associate-members" },
-        { id: 3, name: "Industry fellows", slug: "industry-fellows" },
-    ],
-    members: [
-        {
-            id: 1, categoryId: 1, photoId: null, fullName: "Prof. Dr. Ahmad Zaki", slug: "ahmad-zaki", designation: "Professor", coeRole: "Director",
-            membershipStart: 2013, membershipEnd: "", biography: "Leads the centre and works on autonomous flight systems and airspace integration.",
-            qualifications: "PhD Aerospace Engineering\nMSc Control Systems", expertise: "Flight control, UAS traffic management", researchInterests: "Autonomy, safety cases, airspace integration",
-            email: "ahmad.zaki@example.edu.my", scopusUrl: "https://www.scopus.com/authid/detail.uri?authorId=1", scholarUrl: "", orcidUrl: "https://orcid.org/0000-0000-0000-0001",
-            status: "active", isFeatured: true, isPublished: true,
-            roles: [{ id: "r1", orgName: "Board of Engineers Malaysia", roleTitle: "Professional Engineer", roleType: "professional_body", startYear: 2008, endYear: "" }],
-            links: { ...blankLinks(), groups: [{ id: 1, role: "Leader" }], projects: [{ id: 1, role: "Principal investigator" }], grants: [{ id: 1, role: "Leader" }], innovations: [{ id: 1, role: "Inventor" }] },
-        },
-        {
-            id: 2, categoryId: 1, photoId: null, fullName: "Dr. Nurul Huda", slug: "nurul-huda", designation: "Senior Lecturer", coeRole: "Deputy Director (Research)",
-            membershipStart: 2016, membershipEnd: "", biography: "Researches sensing and perception for small unmanned aircraft.", qualifications: "PhD Electronic Engineering",
-            expertise: "Computer vision, sensor fusion", researchInterests: "Perception, mapping", email: "nurul.huda@example.edu.my", scopusUrl: "", scholarUrl: "", orcidUrl: "",
-            status: "active", isFeatured: true, isPublished: true, roles: [],
-            links: { ...blankLinks(), groups: [{ id: 2, role: "Member" }], projects: [{ id: 1, role: "Co-investigator" }, { id: 2, role: "Leader" }] },
-        },
-        {
-            id: 3, categoryId: 2, photoId: null, fullName: "Ir. Dr. Faizal Karim", slug: "faizal-karim", designation: "Associate Professor", coeRole: "Deputy Director (Industry and Training)",
-            membershipStart: 2018, membershipEnd: "", biography: "", qualifications: "", expertise: "Structures, materials", researchInterests: "",
-            email: "faizal.karim@example.edu.my", scopusUrl: "", scholarUrl: "", orcidUrl: "", status: "active", isFeatured: false, isPublished: true, roles: [],
-            links: { ...blankLinks(), linkages: [{ id: 1, role: "Lead contact" }] },
-        },
-        {
-            id: 4, categoryId: 1, photoId: null, fullName: "Prof. Dr. Rohana Salleh", slug: "rohana-salleh", designation: "Professor", coeRole: "Former Director",
-            membershipStart: 2013, membershipEnd: 2021, biography: "Founding director of the centre.", qualifications: "PhD Mechanical Engineering", expertise: "Aerodynamics", researchInterests: "",
-            email: "", scopusUrl: "", scholarUrl: "", orcidUrl: "", status: "former", isFeatured: false, isPublished: true, roles: [], links: blankLinks(),
-        },
-        {
-            id: 5, categoryId: 3, photoId: null, fullName: "Lim Wei Jian", slug: "lim-wei-jian", designation: "Chief Pilot", coeRole: "Industry fellow",
-            membershipStart: 2023, membershipEnd: "", biography: "", qualifications: "", expertise: "", researchInterests: "", email: "", scopusUrl: "", scholarUrl: "", orcidUrl: "",
-            status: "active", isFeatured: false, isPublished: false, roles: [], links: blankLinks(),
-        },
-    ],
-    postdocs: [
-        { id: 1, photoId: null, fullName: "Dr. Siti Aminah", researchTopic: "Swarm coordination for survey drones", appointmentStart: "2024-03-01", appointmentEnd: "", status: "current", isPublished: true, mentors: [{ id: 1, role: "Main mentor" }] },
-        { id: 2, photoId: null, fullName: "Dr. Kumar Raj", researchTopic: "Battery health prediction", appointmentStart: "2021-01-01", appointmentEnd: "2023-12-31", status: "former", isPublished: true, mentors: [{ id: 2, role: "Mentor" }] },
-    ],
-    students: [
-        { id: 1, photoId: null, fullName: "Farah Nabila", level: "PhD", researchTitle: "Detect-and-avoid for low-altitude UAS", studyStart: "2023-02-01", studyEnd: "", status: "current", alumniPosition: "", isPublished: true, supervisors: [{ id: 1, role: "main" }, { id: 2, role: "co" }] },
-        { id: 2, photoId: null, fullName: "Hakim Zulkifli", level: "Masters", researchTitle: "Visual landing pad detection", studyStart: "2022-09-01", studyEnd: "2024-08-31", status: "graduated", alumniPosition: "Systems engineer, aerospace industry", isPublished: true, supervisors: [{ id: 2, role: "main" }] },
-        { id: 3, photoId: null, fullName: "Tan Mei Ling", level: "PhD", researchTitle: "", studyStart: "", studyEnd: "", status: "current", alumniPosition: "", isPublished: false, supervisors: [] },
-    ],
-};
-
-const sampleCatalog = {
-    media: [
-        { id: 1, name: "portrait-director.jpg", type: "image", alt: "Portrait", size: "0.4 MB", url: null },
-        { id: 2, name: "portrait-researcher.jpg", type: "image", alt: "Portrait", size: "0.5 MB", url: null },
-        { id: 3, name: "lab-team.jpg", type: "image", alt: "Team in the lab", size: "1.2 MB", url: null },
-    ],
-    groups: [{ id: 1, name: "Autonomous Systems" }, { id: 2, name: "Sensing and Perception" }, { id: 3, name: "Airframes and Materials" }],
-    projects: [{ id: 1, name: "Detect-and-avoid trials" }, { id: 2, name: "Low-cost mapping payload" }, { id: 3, name: "Corridor management study" }],
-    grants: [{ id: 1, name: "National UAS Research Grant" }, { id: 2, name: "Industry Collaboration Fund" }],
-    innovations: [{ id: 1, name: "Foldable survey drone (patent filed)" }, { id: 2, name: "Landing pad marker system" }],
-    linkages: [{ id: 1, name: "Regional aerospace consortium" }, { id: 2, name: "Partner university, Japan" }, { id: 3, name: "Civil Aviation Authority of Malaysia" }],
-    publications: [
-        { id: 1, title: "Detect-and-avoid for small UAS in shared airspace", year: 2024, authorIds: [1, 2] },
-        { id: 2, title: "Visual localisation without GPS", year: 2023, authorIds: [2] },
-        { id: 3, title: "Safety cases for BVLOS trials", year: 2025, authorIds: [1] },
-    ],
-    citations: [
-        { memberId: 1, source: "Scopus", total: 842, h: 14, i10: 21 },
-        { memberId: 2, source: "Google Scholar", total: 310, h: 8, i10: 9 },
-    ],
-    awards: [
-        { id: 1, memberId: 2, title: "Best Paper Award", year: 2023 },
-        { id: 2, memberId: 1, title: "Outstanding Researcher", year: 2021 },
-    ],
-};
+const uid = (p = "n") => `${p}${Date.now().toString(36)}${(counter += 1)}`;
 
 const sampleHistory = [
-    { id: 3, user: "Aisyah Rahman", action: "UPDATE", label: "Members", at: minsAgo(60 * 5), changes: [{ field: "Members", from: "Previous version", to: "Updated" }] },
-    { id: 2, user: "Hafiz Roslan", action: "CREATE", label: "Postdoctoral researchers", at: minsAgo(60 * 24 * 3), changes: [] },
-    { id: 1, user: "Hafiz Roslan", action: "CREATE", label: "Member categories", at: minsAgo(60 * 24 * 9), changes: [] },
+    { id: 2, user: "Aisyah Rahman", action: "UPDATE", label: "Hero", at: minsAgo(60 * 6), changes: [{ field: "Headline", from: "Previous", to: "Updated" }] },
+    { id: 1, user: "Hafiz Roslan", action: "CREATE", label: "People page", at: minsAgo(60 * 24 * 7), changes: [] },
 ];
 
 /* ------------------------------- helpers -------------------------------- */
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
 const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const pad2 = (n) => String(n).padStart(2, "0");
-const toYear = (v) => (v === "" || v === null || v === undefined ? "" : Number(v));
-const slugify = (s = "") => s.toLowerCase().replace(/\b(prof|dr|ir|dato|datuk|assoc)\b\.?/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+const slugify = (s = "") => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 const initialsOf = (name = "") => name.split(" ").filter((w) => /^[A-Za-z]/.test(w) && !/\.$/.test(w)).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "?";
-const splitList = (t) => String(t || "").split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean);
-const labelOf = (list, value) => list.find((o) => o.value === value)?.label || value;
-const isUrl = (v) => /^(https?:\/\/)[^\s.]+\.[^\s]{2,}$/i.test(v);
-const isEmail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
-const idEq = (a, b) => String(a) === String(b);
+const isPath = (v) => /^(\/|https?:\/\/|data:|blob:)/.test(v) || /^[\w\-./]+\.(jpe?g|png|webp|avif|gif|svg)$/i.test(v);
+const isHref = (v) => /^(\/|https?:\/\/|mailto:|#)/.test(v);
+const move = (list, from, to) => {
+    if (to < 0 || to >= list.length) return;
+    const [item] = list.splice(from, 1);
+    list.splice(to, 0, item);
+};
 
 function timeAgo(iso) {
     if (!iso) return "";
@@ -216,78 +108,126 @@ function timeAgo(iso) {
     return `${days} day${days === 1 ? "" : "s"} ago`;
 }
 
-function formatDate(iso) {
-    if (!iso) return "";
-    const d = new Date(`${iso}T00:00:00`);
-    return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+function useMedia(query) {
+    const [match, setMatch] = useState(() => typeof window !== "undefined" && window.matchMedia(query).matches);
+    useEffect(() => {
+        const mq = window.matchMedia(query);
+        const on = () => setMatch(mq.matches);
+        on();
+        mq.addEventListener("change", on);
+        return () => mq.removeEventListener("change", on);
+    }, [query]);
+    return match;
 }
 
-const move = (list, from, to) => {
-    if (to < 0 || to >= list.length) return;
-    const [item] = list.splice(from, 1);
-    list.splice(to, 0, item);
+/* the sections a visitor can jump to from the hero button */
+const NAV_TARGETS = ["leadership", "directory", "early", "cta"];
+
+const blankPerson = (name, group) => ({ id: uid("p"), group, name, role: "", area: "", bio: "", topic: "", tag: "", photo: "" });
+
+/* who supervises whom: groups of supervisors (research fellows) and groups of students (postgraduates) */
+const DEFAULT_SUP = { supervisorGroups: ["fellow"], studentGroups: ["postgrad"] };
+const supOf = (c) => ({ ...DEFAULT_SUP, ...(c.supervision || {}) });
+
+/* adds the supervision settings; in sample mode it also hands out example supervisors */
+const prepare = (content, demo) => {
+    const x = clone(content);
+    x.supervision = supOf(x);
+    if (demo && !x.people.some((p) => p.supervisor)) {
+        const fellows = x.people.filter((p) => x.supervision.supervisorGroups.includes(p.group));
+        x.people.filter((p) => x.supervision.studentGroups.includes(p.group)).forEach((p, k) => { if (fellows.length) p.supervisor = fellows[k % fellows.length].id; });
+    }
+    return x;
 };
 
-const blankMember = (fullName, categoryId) => ({
-    id: uid(), categoryId, photoId: null, fullName, slug: slugify(fullName), designation: "", coeRole: "", membershipStart: new Date().getFullYear(), membershipEnd: "",
-    biography: "", qualifications: "", expertise: "", researchInterests: "", email: "", scopusUrl: "", scholarUrl: "", orcidUrl: "",
-    status: "active", isFeatured: false, isPublished: false, roles: [], links: blankLinks(),
-});
-
 /* ------------------------------ validation ------------------------------- */
-/* Drafts only need a name (and a category for members). Published records must be complete. */
+/* Keys: g.<id>.<field>, p.<id>.<field>, hero.<field>, hero.stat.<i>.<field>, s.<id>.<field>, cta.<field>, cta.<id>.<field>, lead.group, early.groups */
 
-function validate(d) {
+function validate(c) {
     const e = {};
     const need = (key, value, msg) => { if (!String(value ?? "").trim()) e[key] = msg; };
 
-    const catNames = new Set();
-    d.categories.forEach((c) => {
-        need(`c.${c.id}.name`, c.name, "Give the category a name.");
-        const n = c.name.trim().toLowerCase();
-        if (n) { if (catNames.has(n)) e[`c.${c.id}.name`] = "Another category already has this name."; catNames.add(n); }
+    const gIds = new Set();
+    c.groups.forEach((g) => {
+        need(`g.${g.id}.id`, g.id, "Give the group an id.");
+        if (gIds.has(g.id)) e[`g.${g.id}.id`] = "Another group already uses this id.";
+        gIds.add(g.id);
+        need(`g.${g.id}.tab`, g.tab, "Write the filter button label.");
+        need(`g.${g.id}.label`, g.label, "Write the full title.");
     });
 
-    const slugs = new Set();
-    d.members.forEach((m) => {
-        const k = (f) => `m.${m.id}.${f}`;
-        need(k("fullName"), m.fullName, "Write the member's name.");
-        if (!m.categoryId) e[k("categoryId")] = "Choose a category.";
-        need(k("slug"), m.slug, "Add a web address.");
-        if (m.slug) { if (slugs.has(m.slug)) e[k("slug")] = "This web address is already used by another member."; slugs.add(m.slug); }
-        if (m.membershipStart !== "" && m.membershipEnd !== "" && Number(m.membershipEnd) < Number(m.membershipStart)) e[k("years")] = "The end year is before the start year.";
-        if (m.email && !isEmail(m.email)) e[k("email")] = "Enter a valid email address.";
-        ["scopusUrl", "scholarUrl", "orcidUrl"].forEach((f) => { if (m[f] && !isUrl(m[f])) e[k(f)] = "Use a full link, starting with https://"; });
-        if (m.isPublished) need(k("designation"), m.designation, "Add the designation before publishing.");
-        m.roles.forEach((r) => {
-            need(k(`role.${r.id}.org`), r.orgName, "Add the organisation.");
-            need(k(`role.${r.id}.title`), r.roleTitle, "Add the role.");
-            if (r.startYear !== "" && r.endYear !== "" && Number(r.endYear) < Number(r.startYear)) e[k(`role.${r.id}.end`)] = "The end year is before the start year.";
-        });
-    });
-    if (d.members.filter((m) => m.isFeatured).length > LIMITS.featured) e.featured = `At most ${LIMITS.featured} members can be featured on Home.`;
-    d.members.forEach((m) => { if (m.isFeatured && !m.isPublished) e[`m.${m.id}.featured`] = "Only published members can be featured."; });
-
-    d.postdocs.forEach((p) => {
+    const pIds = new Set();
+    c.people.forEach((p) => {
         const k = (f) => `p.${p.id}.${f}`;
-        need(k("fullName"), p.fullName, "Write the researcher's name.");
-        if (p.isPublished) need(k("topic"), p.researchTopic, "Add the research topic before publishing.");
-        if (p.appointmentStart && p.appointmentEnd && p.appointmentEnd < p.appointmentStart) e[k("end")] = "The end date is before the start date.";
+        need(k("name"), p.name, "Write the person's name.");
+        need(k("role"), p.role, "Write the role shown on the card.");
+        need(k("id"), p.id, "Add an id for the profile link.");
+        if (p.id && pIds.has(p.id)) e[k("id")] = "Another person already uses this id.";
+        pIds.add(p.id);
+        if (!gIds.has(p.group)) e[k("group")] = "Choose a category from the list.";
+        if (p.photo && !isPath(p.photo)) e[k("photo")] = "Use a file name like leadership/1.jpg, a path or a full link.";
     });
 
-    d.students.forEach((s) => {
-        const k = (f) => `s.${s.id}.${f}`;
-        need(k("fullName"), s.fullName, "Write the student's name.");
-        if (s.isPublished) {
-            need(k("title"), s.researchTitle, "Add the research title before publishing.");
-            if (!s.supervisors.some((x) => x.role === "main")) e[k("supervisors")] = "Add a main supervisor before publishing.";
+    const sup = supOf(c);
+    if ([...sup.supervisorGroups, ...sup.studentGroups].some((g) => !gIds.has(g))) e["sup.groups"] = "One of the supervision groups no longer exists.";
+    else if (sup.supervisorGroups.some((g) => sup.studentGroups.includes(g))) e["sup.groups"] = "A group cannot be both supervisors and students.";
+    c.people.forEach((p) => {
+        if (p.supervisor && sup.studentGroups.includes(p.group)) {
+            const sv = c.people.find((x) => x.id === p.supervisor);
+            if (!sv || !sup.supervisorGroups.includes(sv.group)) e[`p.${p.id}.supervisor`] = "Choose a supervisor from the list.";
         }
-        if (s.studyStart && s.studyEnd && s.studyEnd < s.studyStart) e[k("end")] = "The end date is before the start date.";
     });
+
+    need("hero.headline", c.hero.headline.filter((l) => l.trim()).join(""), "Add at least one headline line.");
+    if (c.hero.highlight && !c.hero.headline.includes(c.hero.highlight)) e["hero.highlight"] = "The highlight must match one headline line exactly.";
+    need("hero.lead", c.hero.lead, "Write the short intro under the headline.");
+    need("hero.primary.label", c.hero.primary.label, "Write the button label.");
+    need("hero.secondary.label", c.hero.secondary.label, "Write the button label.");
+    if (!isHref(c.hero.secondary.href || "")) e["hero.secondary.href"] = "Start with / or https://";
+    if (c.hero.image && !isPath(c.hero.image)) e["hero.image"] = "Use a file name, a path or a full link.";
+    c.hero.stats.forEach((s, i) => {
+        need(`hero.stat.${i}.label`, s.label, "Write the label.");
+        if (s.group && !gIds.has(s.group)) e[`hero.stat.${i}.group`] = "Choose a category from the list.";
+        if (!s.all && !s.group && (s.value === "" || s.value === undefined || Number.isNaN(Number(s.value)) || Number(s.value) < 0)) e[`hero.stat.${i}.value`] = "Enter a number from 0 up.";
+    });
+
+    if (!gIds.has(c.leadership.group)) e["lead.group"] = "Choose a category from the list.";
+    need("lead.title", c.leadership.title, "Write the section title.");
+    need("dir.title", c.directory.title, "Write the section title.");
+    need("early.title", c.early.title, "Write the section title.");
+    if (c.early.groups.some((g) => !gIds.has(g))) e["early.groups"] = "One of the selected groups no longer exists.";
+
+    c.sections.forEach((s) => need(`s.${s.id}.label`, s.label, "Write the menu label."));
+
+    need("cta.title", c.cta.title, "Write the title.");
+    c.cta.items.forEach((it) => {
+        need(`cta.${it.id}.title`, it.title, "Write the title.");
+        if (!isHref(it.href || "")) e[`cta.${it.id}.href`] = "Start with / or https://";
+    });
+    if (c.ticker.length > LIMITS.ticker) e.ticker = `Keep the ticker to ${LIMITS.ticker} words or fewer.`;
     return e;
 }
 
-const SECTION_OF_FIELD = { fullName: 0, slug: 0, categoryId: 0, designation: 0, years: 0, featured: 0, email: 4, scopusUrl: 4, scholarUrl: 4, orcidUrl: 4, role: 5 };
+/* plain-words place of a problem, for the "things to fix" list */
+const whereOf = (k, c) => {
+    const [a, id] = k.split(".");
+    if (a === "p") return `Person: ${c.people.find((x) => x.id === id)?.name || "New person"}`;
+    if (a === "g") return `Category: ${c.groups.find((x) => x.id === id)?.label || "New category"}`;
+    if (a === "hero") return "Top of page";
+    if (a === "cta") return "Bottom of page";
+    if (a === "ticker") return "Scrolling words";
+    if (a === "sup") return "Who supervises whom";
+    return "Page layout";
+};
+
+const TAB_OF_KEY = (k) => {
+    const p = k.split(".")[0];
+    if (p === "p") return "people";
+    if (p === "g" || p === "sup") return "groups";
+    if (p === "hero") return "hero";
+    if (p === "lead" || p === "dir" || p === "early" || p === "s") return "sections";
+    return "join";
+};
 
 /* -------------------------------- icons ---------------------------------- */
 
@@ -298,17 +238,19 @@ function Icon({ name, size = 18 }) {
         up: <path d="m6 14 6-6 6 6" />,
         down: <path d="m6 10 6 6 6-6" />,
         eye: (<><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></>),
+        eyeoff: (<><path d="M3 3l18 18" /><path d="M10.6 5.1A10 10 0 0 1 12 5c6 0 10 7 10 7a17 17 0 0 1-3.2 3.9M6.5 6.5A17 17 0 0 0 2 12s4 7 10 7a9.7 9.7 0 0 0 4-.9" /></>),
         save: (<><path d="M5 3h11l4 4v14H5z" /><path d="M8 3v6h8M8 21v-7h8v7" /></>),
         upload: <path d="M12 16V4m0 0-4 4m4-4 4 4M4 20h16" />,
         alert: (<><path d="M12 3 2 20h20z" /><path d="M12 10v4M12 17h.01" /></>),
         check: <path d="m5 12 5 5 9-10" />,
         close: <path d="M18 6 6 18M6 6l12 12" />,
         image: (<><rect x="3" y="3" width="18" height="18" rx="2" /><circle cx="8.5" cy="8.5" r="1.5" /><path d="m21 15-5-5L5 21" /></>),
-        star: <path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z" />,
         search: (<><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></>),
-        edit: <path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4" />,
-        back: <path d="M15 5 8 12l7 7" />,
-        lock: (<><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></>),
+        reset: <path d="M4 4v6h6M4.5 10A8 8 0 1 1 6 17" />,
+        external: <path d="M14 4h6v6M20 4 10 14M18 14v6H4V6h6" />,
+        undo: <path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" />,
+        redo: <path d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3" />,
+        help: (<><circle cx="12" cy="12" r="9" /><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7M12 17h.01" /></>),
     }[name];
     return (
         <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -322,7 +264,7 @@ function Icon({ name, size = 18 }) {
 const Ctx = createContext(null);
 const useCtx = () => useContext(Ctx);
 
-function Field({ label, errorKey, value, onChange, textarea, hint, placeholder, type = "text", rows = 3, min, maxValue, readOnly }) {
+function Field({ label, errorKey, value, onChange, textarea, hint, placeholder, type = "text", rows = 3, min, readOnly }) {
     const { errors } = useCtx();
     const errId = useId();
     const error = errorKey ? errors[errorKey] : null;
@@ -335,7 +277,6 @@ function Field({ label, errorKey, value, onChange, textarea, hint, placeholder, 
                 type={textarea ? undefined : type}
                 rows={textarea ? rows : undefined}
                 min={type === "number" ? min : undefined}
-                max={type === "number" ? maxValue : undefined}
                 value={value ?? ""}
                 placeholder={placeholder}
                 readOnly={readOnly}
@@ -349,7 +290,7 @@ function Field({ label, errorKey, value, onChange, textarea, hint, placeholder, 
     );
 }
 
-function Select({ label, value, options, onChange, errorKey, empty }) {
+function Select({ label, value, options, onChange, errorKey, empty, hint }) {
     const { errors } = useCtx();
     const error = errorKey ? errors[errorKey] : null;
     return (
@@ -359,6 +300,7 @@ function Select({ label, value, options, onChange, errorKey, empty }) {
                 {empty && <option value="">{empty}</option>}
                 {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
+            {hint && !error && <em className="cp-hint">{hint}</em>}
             {error && <em className="cp-error"><Icon name="alert" size={13} /> {error}</em>}
         </label>
     );
@@ -374,49 +316,12 @@ function Switch({ checked, onChange, label, disabled, title }) {
     );
 }
 
-function Mover({ index, count, onMove, onDelete, deleteLabel, noMove }) {
+function Mover({ index, count, onMove, onDelete, deleteLabel, noMove, noDelete, deleteDisabled, deleteTitle }) {
     return (
         <div className="cp-mover">
             {!noMove && <button type="button" className="cp-iconbtn" disabled={index === 0} onClick={() => onMove(index - 1)} aria-label="Move up"><Icon name="up" size={16} /></button>}
             {!noMove && <button type="button" className="cp-iconbtn" disabled={index === count - 1} onClick={() => onMove(index + 1)} aria-label="Move down"><Icon name="down" size={16} /></button>}
-            <button type="button" className="cp-iconbtn is-danger" onClick={onDelete} aria-label={deleteLabel}><Icon name="trash" size={16} /></button>
-        </div>
-    );
-}
-
-function Avatar({ mediaId, name, big }) {
-    const { media } = useCtx();
-    const m = media.find((x) => x.id === mediaId);
-    return <span className={`cp-avatar ${big ? "is-big" : ""}`}>{m?.url ? <img src={m.url} alt="" /> : initialsOf(name)}</span>;
-}
-
-function MediaSlot({ label, mediaId, onPick, onClear }) {
-    const { media } = useCtx();
-    const item = media.find((m) => m.id === mediaId);
-    return (
-        <div className="cp-media">
-            <span className="cp-media-label">{label}</span>
-            <div className="cp-media-box">
-                <span className={`cp-thumb ${item ? "has-item" : ""}`}>{item?.url ? <img src={item.url} alt="" /> : <Icon name="image" size={20} />}</span>
-                <span className="cp-media-text">
-                    <strong>{item ? item.name : "Nothing selected"}</strong>
-                    <small>{item ? item.alt || "No alt text yet" : "Choose from the Media Library"}</small>
-                </span>
-                <button type="button" className="cp-btn-small" onClick={onPick}>{item ? "Change" : "Choose"}</button>
-                {item && <button type="button" className="cp-iconbtn" aria-label="Remove image" onClick={onClear}><Icon name="close" size={15} /></button>}
-            </div>
-        </div>
-    );
-}
-
-function Chips({ options, value, onChange, counts, label }) {
-    return (
-        <div className="cp-chips" role="tablist" aria-label={label}>
-            {options.map((t) => (
-                <button key={t.value} type="button" role="tab" aria-selected={value === t.value} className={value === t.value ? "is-active" : ""} onClick={() => onChange(t.value)}>
-                    {t.label}<b>{counts[t.value] ?? 0}</b>
-                </button>
-            ))}
+            {!noDelete && <button type="button" className="cp-iconbtn is-danger" disabled={deleteDisabled} title={deleteTitle} onClick={onDelete} aria-label={deleteLabel}><Icon name="trash" size={16} /></button>}
         </div>
     );
 }
@@ -433,545 +338,583 @@ function SearchBox({ value, onChange, placeholder }) {
 function PanelHead({ title, text, children }) {
     return (
         <div className="cp-panel-head">
-            <div><h2>{title}</h2><p>{text}</p></div>
+            <div><h2>{title}</h2>{text && <p>{text}</p>}</div>
             {children}
         </div>
     );
 }
 
-/* Picks records from another table and stores { id, role } (the join table row). */
-function LinkPicker({ title, options, items, onChange, roleLabel = "Role", roleOptions, emptyText }) {
-    const [pick, setPick] = useState("");
-    const free = options.filter((o) => !items.some((x) => idEq(x.id, o.id)));
-    const add = () => {
-        if (!pick) return;
-        onChange([...items, { id: options.find((o) => idEq(o.id, pick)).id, role: roleOptions ? roleOptions[0].value : "" }]);
-        setPick("");
-    };
+/* focusSec: when you click into this block, the live preview scrolls to that part of the page */
+function Block({ title, text, children, action, focusSec }) {
+    const { setFocus } = useCtx();
     return (
-        <div className="cp-links">
-            <div className="cp-links-add">
+        <section className="cp-block" data-block={focusSec} onFocusCapture={focusSec ? () => setFocus({ sec: focusSec }) : undefined}>
+            <div className="cp-block-head">
+                <div><h3>{title}</h3>{text && <p className="cp-block-text">{text}</p>}</div>
+                {action}
+            </div>
+            {children}
+        </section>
+    );
+}
+
+/* a small thumbnail for a photo path */
+function Thumb({ photo, name, big }) {
+    const src = photoUrl({ photo });
+    const [failed, setFailed] = useState(false);
+    useEffect(() => setFailed(false), [src]);
+    return (
+        <span className={`cp-avatar ${big ? "is-big" : ""}`}>
+            {src && !failed ? <img src={src} alt="" onError={() => setFailed(true)} /> : initialsOf(name)}
+        </span>
+    );
+}
+
+/* photo: drag and drop, or press a button */
+function PhotoField({ value, onChange, name, errorKey }) {
+    const { errors, upload } = useCtx();
+    const ref = useRef(null);
+    const [over, setOver] = useState(false);
+    const error = errors[errorKey];
+    const pick = (f) => { if (f && f.type.startsWith("image/")) upload(f, onChange); };
+    return (
+        <div className={`cp-field ${error ? "has-error" : ""}`}>
+            <span className="cp-field-top"><span>Photo</span></span>
+            <div
+                className={`cp-drop ${over ? "is-over" : ""}`}
+                onDragOver={(e) => { e.preventDefault(); setOver(true); }}
+                onDragLeave={() => setOver(false)}
+                onDrop={(e) => { e.preventDefault(); setOver(false); pick(e.dataTransfer.files[0]); }}
+            >
+                <Thumb photo={value} name={name} big />
+                <div className="cp-drop-text">
+                    <strong>{value ? "Photo added" : "No photo yet"}</strong>
+                    <small>Drag a photo here, or press the button. A square photo of the face works best.</small>
+                </div>
+                <input ref={ref} type="file" accept="image/*" hidden onChange={(e) => { pick(e.target.files[0]); e.target.value = ""; }} />
+                <button type="button" className="cp-btn-small" onClick={() => ref.current?.click()}><Icon name="upload" size={14} /> {value ? "Change photo" : "Choose photo"}</button>
+                {value && <button type="button" className="cp-btn-small" onClick={() => onChange("")}><Icon name="close" size={14} /> Remove</button>}
+            </div>
+            <details className="cp-adv">
+                <summary>Advanced: type a file name instead</summary>
+                <input className="cp-input" value={value || ""} placeholder="leadership/1.jpg" aria-label="Photo file name" onChange={(e) => onChange(e.target.value.trim())} />
+                <em className="cp-hint">Photos are kept in {IMG}</em>
+            </details>
+            {error && <em className="cp-error"><Icon name="alert" size={13} /> {error}</em>}
+        </div>
+    );
+}
+
+/* ------------------------------ 1. people ------------------------------ */
+
+/* a research fellow's own postgraduate students */
+function SupervisedList({ p }) {
+    const { c, edit } = useCtx();
+    const sup = supOf(c);
+    const [pick, setPick] = useState("");
+    const nameOf = (id) => c.people.find((x) => x.id === id)?.name;
+    const mine = c.people.filter((x) => x.supervisor === p.id);
+    const free = c.people.filter((x) => sup.studentGroups.includes(x.group) && x.supervisor !== p.id);
+    const assign = (id, to) => edit((d) => {
+        const s = d.people.find((x) => x.id === id);
+        if (!s) return;
+        if (to) s.supervisor = to; else delete s.supervisor;
+    });
+    return (
+        <div className="cp-sup">
+            <div className="cp-block-head">
+                <div>
+                    <h3>Postgraduate students ({mine.length})</h3>
+                    <p className="cp-block-text">Students supervised by {p.name || "this person"}. Each student has one supervisor, so adding one here moves them from their current supervisor.</p>
+                </div>
+            </div>
+            <div className="cp-sup-add">
                 <label className="cp-field">
-                    <span className="cp-field-top"><span>{title}</span></span>
+                    <span className="cp-field-top"><span>Add a student</span></span>
                     <select className="cp-input" value={pick} onChange={(e) => setPick(e.target.value)} disabled={free.length === 0}>
-                        <option value="">{free.length ? "Choose to add…" : "Everything is already added"}</option>
-                        {free.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+                        <option value="">{free.length ? "Choose a student…" : "No other students to add"}</option>
+                        {free.map((x) => <option key={x.id} value={x.id}>{x.name || "Unnamed"}{x.supervisor ? ` (now with ${nameOf(x.supervisor) || "another supervisor"})` : " (no supervisor)"}</option>)}
                     </select>
                 </label>
-                <button type="button" className="cp-btn-small" disabled={!pick} onClick={add}><Icon name="plus" size={15} /> Add</button>
+                <button type="button" className="cp-btn-small" disabled={!pick} onClick={() => { assign(pick, p.id); setPick(""); }}><Icon name="plus" size={15} /> Add</button>
             </div>
-            {items.length === 0 && <p className="cp-empty">{emptyText}</p>}
+            {mine.length === 0 && <p className="cp-empty">No postgraduate students. That is fine, not every researcher has one.</p>}
             <ul className="cp-list">
-                {items.map((it, k) => {
-                    const opt = options.find((o) => idEq(o.id, it.id));
-                    return (
-                        <li key={it.id} className="cp-linkrow">
-                            <strong>{opt?.label || "Missing record"}</strong>
-                            {roleOptions ? (
-                                <select className="cp-input" aria-label={roleLabel} value={it.role} onChange={(e) => onChange(items.map((x, j) => (j === k ? { ...x, role: e.target.value } : x)))}>
-                                    {roleOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                                </select>
-                            ) : (
-                                <input className="cp-input" aria-label={roleLabel} placeholder={roleLabel} value={it.role} onChange={(e) => onChange(items.map((x, j) => (j === k ? { ...x, role: e.target.value } : x)))} />
-                            )}
-                            <button type="button" className="cp-iconbtn is-danger" aria-label={`Remove ${opt?.label || "link"}`} onClick={() => onChange(items.filter((_, j) => j !== k))}><Icon name="close" size={15} /></button>
-                        </li>
-                    );
-                })}
+                {mine.map((s) => (
+                    <li key={s.id} className="cp-suprow">
+                        <Thumb photo={s.photo} name={s.name} />
+                        <span className="cp-suprow-text"><strong>{s.name || "Unnamed"}</strong><small>{s.role}{s.topic ? ` · ${s.topic}` : s.area ? ` · ${s.area}` : ""}</small></span>
+                        <button type="button" className="cp-iconbtn is-danger" aria-label={`Remove ${s.name || "student"} from this supervisor`} onClick={() => assign(s.id, "")}><Icon name="close" size={15} /></button>
+                    </li>
+                ))}
             </ul>
         </div>
     );
 }
 
-/* ------------------------- 1. members: directory ------------------------- */
-
-function DirectoryTab() {
-    const { data, edit, errors, askDelete, go, openNew, catName } = useCtx();
+function PeopleTab() {
+    const { c, edit, errors, askDelete, openNew, setFocus, openId, setOpenId } = useCtx();
     const [q, setQ] = useState("");
-    const [cat, setCat] = useState("all");
-    const [status, setStatus] = useState("all");
-    const [sort, setSort] = useState("name");
+    const [group, setGroup] = useState("all");
     const [shown, setShown] = useState(LIMITS.page);
 
-    const featuredCount = data.members.filter((m) => m.isFeatured).length;
-    const list = useMemo(() => {
-        const term = q.trim().toLowerCase();
-        const out = data.members.filter((m) =>
-            (cat === "all" || idEq(m.categoryId, cat)) &&
-            (status === "all" || (status === "featured" ? m.isFeatured : status === "draft" ? !m.isPublished : m.status === status)) &&
-            (!term || `${m.fullName} ${m.designation} ${m.coeRole} ${m.expertise}`.toLowerCase().includes(term)));
-        out.sort((a, b) => (sort === "name" ? a.fullName.localeCompare(b.fullName) : sort === "name-desc" ? b.fullName.localeCompare(a.fullName) : Number(b.membershipStart || 0) - Number(a.membershipStart || 0)));
-        return out;
-    }, [data.members, q, cat, status, sort]);
-    const errorsOf = (id) => Object.keys(errors).filter((k) => k.startsWith(`m.${id}.`)).length;
+    const counts = useMemo(() => {
+        const m = { all: c.people.length };
+        c.people.forEach((p) => { m[p.group] = (m[p.group] || 0) + 1; });
+        return m;
+    }, [c.people]);
 
-    const remove = (m) => {
-        const supervised = data.students.filter((s) => s.supervisors.some((x) => idEq(x.id, m.id))).length;
-        askDelete({
-            what: m.fullName || "this member",
-            note: supervised ? `They are removed as supervisor from ${supervised} student${supervised === 1 ? "" : "s"}.` : undefined,
-            onConfirm: () => edit((d) => {
-                d.members = d.members.filter((x) => x.id !== m.id);
-                d.students.forEach((s) => { s.supervisors = s.supervisors.filter((x) => !idEq(x.id, m.id)); });
-                d.postdocs.forEach((p) => { p.mentors = p.mentors.filter((x) => !idEq(x.id, m.id)); });
-            }),
-        });
-    };
+    const term = q.trim().toLowerCase();
+    const rows = c.people.map((p, i) => ({ p, i })).filter(({ p }) => (group === "all" || p.group === group) && (!term || `${p.name} ${p.role} ${p.area}`.toLowerCase().includes(term)));
+    const groupOptions = c.groups.map((g) => ({ value: g.id, label: g.label }));
+    /* a card opened from the preview or the "fix it" list must be visible and in view */
+    useEffect(() => {
+        if (!openId) return undefined;
+        if (!rows.some(({ p }) => p.id === openId)) { setQ(""); setGroup("all"); setShown(Math.max(LIMITS.page, c.people.length)); }
+        const t = setTimeout(() => document.querySelector(`[data-person="${CSS.escape(openId)}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" }), 160);
+        return () => clearTimeout(t);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [openId]);
+    const errorsOf = (id) => Object.keys(errors).filter((k) => k.startsWith(`p.${id}.`)).length;
+    const isLeader = (p) => p.group === c.leadership.group;
+    const isEarly = (p) => c.early.groups.includes(p.group);
+    const sup = supOf(c);
+    const isSup = (p) => sup.supervisorGroups.includes(p.group);
+    const isStu = (p) => sup.studentGroups.includes(p.group);
+    const supOptions = c.people.filter(isSup).map((x) => ({ value: x.id, label: x.name || "Unnamed" }));
+    const nameById = (id) => c.people.find((x) => x.id === id)?.name;
+    const studentsOf = (id) => c.people.filter((x) => x.supervisor === id);
 
     return (
-        <>
-            <PanelHead title="Directory" text={`${data.members.length} members. ${featuredCount} of ${LIMITS.featured} featured on the Home page.`}>
-                <button type="button" className="cp-btn-small" onClick={openNew}><Icon name="plus" size={15} /> New member</button>
+        <div className="cp-panel">
+            <PanelHead title="People" text={`${c.people.length} people. Press a name to open it and change anything. To add someone new, press “Add a person”.`}>
+                <button type="button" className="cp-btn-big" onClick={openNew} disabled={c.groups.length === 0}><Icon name="plus" size={18} /> Add a person</button>
             </PanelHead>
-            {errors.featured && <em className="cp-error"><Icon name="alert" size={13} /> {errors.featured}</em>}
+            {c.groups.length === 0 && <p className="cp-empty">Add a category first (Categories tab).</p>}
 
-            <div className="cp-toolbar">
-                <SearchBox value={q} onChange={(v) => { setQ(v); setShown(LIMITS.page); }} placeholder="Search name, designation, expertise" />
-                <select className="cp-input" aria-label="Category" value={cat} onChange={(e) => { setCat(e.target.value); setShown(LIMITS.page); }}>
-                    <option value="all">All categories</option>
-                    {data.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                </select>
-                <select className="cp-input" aria-label="Status" value={status} onChange={(e) => { setStatus(e.target.value); setShown(LIMITS.page); }}>
-                    <option value="all">Any status</option>
-                    <option value="active">Active</option>
-                    <option value="former">Former</option>
-                    <option value="featured">Featured on Home</option>
-                    <option value="draft">Not published</option>
-                </select>
-                <select className="cp-input" aria-label="Sort" value={sort} onChange={(e) => setSort(e.target.value)}>
-                    <option value="name">Name A to Z</option>
-                    <option value="name-desc">Name Z to A</option>
-                    <option value="newest">Newest members first</option>
+            <div className="cp-toolbar is-two">
+                <SearchBox value={q} onChange={(v) => { setQ(v); setShown(LIMITS.page); }} placeholder="Search name, role or area" />
+                <select className="cp-input" aria-label="Category" value={group} onChange={(e) => { setGroup(e.target.value); setShown(LIMITS.page); }}>
+                    <option value="all">All categories ({counts.all})</option>
+                    {c.groups.map((g) => <option key={g.id} value={g.id}>{g.label} ({counts[g.id] || 0})</option>)}
                 </select>
             </div>
 
-            {list.length === 0 && <p className="cp-empty">No members match these filters.</p>}
-            <ul className="cp-table">
-                {list.slice(0, shown).map((m) => {
-                    const mi = data.members.findIndex((x) => x.id === m.id);
-                    const bad = errorsOf(m.id);
-                    return (
-                        <li key={m.id} className="cp-trow">
-                            <button type="button" className="cp-who" onClick={() => go("profiles", m.id)}>
-                                <Avatar mediaId={m.photoId} name={m.fullName} />
-                                <span><strong>{m.fullName || "Unnamed member"}</strong><small>{m.designation || "No designation"}{m.coeRole ? ` · ${m.coeRole}` : ""}</small></span>
-                            </button>
-                            <span className="cp-cell"><small>Category</small>{catName(m.categoryId) || "None"}</span>
-                            <span className="cp-cell">
-                                <span className={`cp-pill ${m.status === "active" ? "is-ok" : "is-off"}`}>{labelOf(MEMBER_STATUS, m.status)}</span>
-                                {bad > 0 && <span className="cp-pill is-danger">{bad} to fix</span>}
-                            </span>
-                            <Switch checked={m.isPublished} label={m.isPublished ? "Published" : "Draft"} onChange={(v) => edit((d) => { d.members[mi].isPublished = v; if (!v) d.members[mi].isFeatured = false; })} />
-                            <button
-                                type="button"
-                                className={`cp-star ${m.isFeatured ? "is-on" : ""}`}
-                                aria-pressed={m.isFeatured}
-                                aria-label={m.isFeatured ? `Remove ${m.fullName} from Home` : `Feature ${m.fullName} on Home`}
-                                title={!m.isPublished ? "Publish the member first" : !m.isFeatured && featuredCount >= LIMITS.featured ? `Limit of ${LIMITS.featured} reached` : "Feature on Home"}
-                                disabled={!m.isPublished || (!m.isFeatured && featuredCount >= LIMITS.featured)}
-                                onClick={() => edit((d) => { d.members[mi].isFeatured = !d.members[mi].isFeatured; })}
-                            ><Icon name="star" size={16} /></button>
-                            <div className="cp-mover">
-                                <button type="button" className="cp-btn-small" onClick={() => go("profiles", m.id)}><Icon name="edit" size={14} /> Edit</button>
-                                <button type="button" className="cp-iconbtn is-danger" aria-label={`Delete ${m.fullName}`} onClick={() => remove(m)}><Icon name="trash" size={16} /></button>
-                            </div>
-                        </li>
-                    );
-                })}
-            </ul>
-            {list.length > shown && <button type="button" className="cp-btn-outline cp-more" onClick={() => setShown((n) => n + LIMITS.page)}>Show more ({list.length - shown} left)</button>}
-        </>
-    );
-}
-
-function CategoriesTab() {
-    const { data, edit, askDelete } = useCtx();
-    const { errors } = useCtx();
-    const countOf = (id) => data.members.filter((m) => idEq(m.categoryId, id)).length;
-    return (
-        <>
-            <PanelHead title="Member categories" text="The groups visitors see on the People page. A category with members cannot be deleted; move the members first.">
-                <button type="button" className="cp-btn-small" onClick={() => edit((d) => { d.categories.push({ id: uid(), name: "", slug: "" }); })}><Icon name="plus" size={15} /> Add category</button>
-            </PanelHead>
-            {data.categories.length === 0 && <p className="cp-empty">No categories yet. Add one before creating members.</p>}
+            {rows.length === 0 && <p className="cp-empty">No one matches these filters.</p>}
             <ol className="cp-list">
-                {data.categories.map((c, i) => {
-                    const n = countOf(c.id);
+                {rows.slice(0, shown).map(({ p, i }) => {
+                    const open = openId === p.id;
+                    const bad = errorsOf(p.id);
+                    const upd = (patch) => edit((d) => { Object.assign(d.people[i], patch); });
+                    const changeGroup = (v) => edit((d) => {
+                        const me = d.people[i];
+                        const wasSup = sup.supervisorGroups.includes(me.group);
+                        me.group = v;
+                        if (!sup.studentGroups.includes(v)) delete me.supervisor;
+                        if (wasSup && !sup.supervisorGroups.includes(v)) d.people.forEach((x) => { if (x.supervisor === me.id) delete x.supervisor; });
+                    });
+                    const changeId = (v) => {
+                        const next = slugify(v);
+                        edit((d) => { const old = d.people[i].id; d.people[i].id = next; d.people.forEach((x) => { if (x.supervisor === old) x.supervisor = next; }); });
+                        setOpenId(next);
+                        setFocus({ sec: "directory", person: next });
+                    };
                     return (
-                        <li key={c.id} className="cp-row">
-                            <span className="cp-no">{i + 1}</span>
-                            <div className="cp-row-main">
-                                <Field label={`Category ${i + 1}`} errorKey={`c.${c.id}.name`} value={c.name} hint={`${n} member${n === 1 ? "" : "s"} · /${c.slug || "…"}`}
-                                    onChange={(v) => edit((d) => { const x = d.categories[i]; if (!x.slug || x.slug === slugify(x.name)) x.slug = slugify(v); x.name = v; })} />
+                        <li key={p.id} className="cp-card" data-person={p.id} onFocusCapture={() => open && setFocus({ sec: "directory", person: p.id })}>
+                            <div className="cp-card-top">
+                                <button type="button" className="cp-toggle" aria-expanded={open} onClick={() => { setOpenId(open ? null : p.id); if (!open) setFocus({ sec: "directory", person: p.id }); }}>
+                                    <Thumb photo={p.photo} name={p.name} />
+                                    <span className="cp-toggle-text"><strong>{p.name || "New person"}</strong><small>{p.role || "No role yet"}{p.area ? ` · ${p.area}` : ""}</small></span>
+                                    <Icon name={open ? "up" : "down"} size={17} />
+                                </button>
+                                {bad > 0 && <span className="cp-badge-error">{bad}</span>}
+                                <span className="cp-pill is-info">{c.groups.find((g) => g.id === p.group)?.tab || "No group"}</span>
+                                {isLeader(p) && <span className="cp-pill is-new">Big card</span>}
+                                {isSup(p) && <span className={`cp-pill ${studentsOf(p.id).length ? "is-ok" : "is-off"}`}>{studentsOf(p.id).length ? `${studentsOf(p.id).length} student${studentsOf(p.id).length === 1 ? "" : "s"}` : "No students"}</span>}
+                                {isStu(p) && <span className={`cp-pill ${p.supervisor ? "is-off" : "is-warn"}`}>{p.supervisor ? `Supervisor: ${nameById(p.supervisor) || "?"}` : "No supervisor"}</span>}
+                                <Mover index={i} count={c.people.length} deleteLabel={`Delete ${p.name || "person"}`}
+                                    onMove={(to) => edit((d) => move(d.people, i, to))}
+                                    onDelete={() => askDelete({ what: p.name || "this person", note: isSup(p) && studentsOf(p.id).length ? "Their students will be left without a supervisor." : undefined, onConfirm: () => edit((d) => { const gone = d.people[i].id; d.people.splice(i, 1); d.people.forEach((x) => { if (x.supervisor === gone) delete x.supervisor; }); }) })} />
                             </div>
-                            <div className="cp-mover">
-                                <button type="button" className="cp-iconbtn" disabled={i === 0} onClick={() => edit((d) => move(d.categories, i, i - 1))} aria-label="Move up"><Icon name="up" size={16} /></button>
-                                <button type="button" className="cp-iconbtn" disabled={i === data.categories.length - 1} onClick={() => edit((d) => move(d.categories, i, i + 1))} aria-label="Move down"><Icon name="down" size={16} /></button>
-                                <button type="button" className="cp-iconbtn is-danger" disabled={n > 0} title={n > 0 ? "Move its members first" : undefined} aria-label={`Delete ${c.name || "category"}`}
-                                    onClick={() => askDelete({ what: c.name || "this category", onConfirm: () => edit((d) => { d.categories.splice(i, 1); }) })}><Icon name="trash" size={16} /></button>
-                            </div>
+                            {open && (
+                                <div className="cp-card-body">
+                                    <div className="cp-grid-2">
+                                        <Field label="Name" errorKey={`p.${p.id}.name`} value={p.name} onChange={(v) => upd({ name: v })} />
+                                        <Select label="Category" value={p.group} errorKey={`p.${p.id}.group`} empty="Choose a category" options={groupOptions} onChange={changeGroup} />
+                                    </div>
+                                    <div className="cp-grid-2">
+                                        <Field label="Role" errorKey={`p.${p.id}.role`} value={p.role} hint="Shown under the name" onChange={(v) => upd({ role: v })} />
+                                        <Field label="Research area" value={p.area} hint="Shown as a small label on cards" onChange={(v) => upd({ area: v })} />
+                                    </div>
+                                    {isLeader(p) && <Field label="Short bio" textarea rows={3} value={p.bio} hint="Shown on the big leadership card" onChange={(v) => upd({ bio: v })} />}
+                                    {isEarly(p) && (
+                                        <div className="cp-grid-2">
+                                            <Field label="Topic" value={p.topic} hint="Shown on the Next generation rail. Falls back to the area." onChange={(v) => upd({ topic: v })} />
+                                            <Field label="Chip text" value={p.tag} hint="For example PhD or Master's. Falls back to the group tag." onChange={(v) => upd({ tag: v })} />
+                                        </div>
+                                    )}
+                                    {isStu(p) && <Select label="Supervisor" value={p.supervisor} errorKey={`p.${p.id}.supervisor`} empty="No supervisor yet" options={supOptions} hint="The research fellow who supervises this student." onChange={(v) => upd({ supervisor: v })} />}
+                                    {isSup(p) && <SupervisedList p={p} />}
+                                    <PhotoField value={p.photo} name={p.name} errorKey={`p.${p.id}.photo`} onChange={(v) => upd({ photo: v })} />
+                                    <div className="cp-grid-2">
+                                        <details className="cp-adv"><summary>Advanced: profile link (most people never need this)</summary><Field label="Profile id" errorKey={`p.${p.id}.id`} value={p.id} hint={`Profile link: /people/member/${p.id || "…"}. Changing it breaks old links.`} onChange={changeId} /></details>
+                                    </div>
+                                </div>
+                            )}
                         </li>
                     );
                 })}
             </ol>
-        </>
-    );
-}
-
-/* ------------------------- 2. member profile (13) ------------------------- */
-
-function ProfileView({ memberId, section, setSection }) {
-    const { data, errors, go, catalog, openNew } = useCtx();
-    const i = data.members.findIndex((m) => idEq(m.id, memberId));
-    const m = data.members[i];
-
-    if (!m) {
-        return (
-            <div className="cp-panel">
-                <PanelHead title="Choose a member" text="Pick a member to edit their 13 profile sections.">
-                    <button type="button" className="cp-btn-small" onClick={openNew}><Icon name="plus" size={15} /> New member</button>
-                </PanelHead>
-                {data.members.length === 0 && <p className="cp-empty">No members yet.</p>}
-                <ul className="cp-table">
-                    {data.members.map((x) => (
-                        <li key={x.id} className="cp-trow is-simple">
-                            <button type="button" className="cp-who" onClick={() => go("profiles", x.id)}>
-                                <Avatar mediaId={x.photoId} name={x.fullName} />
-                                <span><strong>{x.fullName || "Unnamed member"}</strong><small>{x.designation || "No designation"}</small></span>
-                            </button>
-                        </li>
-                    ))}
-                </ul>
-            </div>
-        );
-    }
-
-    const errCount = (s) => Object.keys(errors).filter((k) => {
-        const p = k.split(".");
-        return p[0] === "m" && idEq(p[1], m.id) && (SECTION_OF_FIELD[p[2]] ?? 0) === s;
-    }).length;
-
-    return (
-        <div className="cp-layout">
-            <nav className="cp-rail" aria-label="Profile sections">
-                <div className="cp-rail-who">
-                    <Avatar mediaId={m.photoId} name={m.fullName} big />
-                    <strong>{m.fullName || "Unnamed member"}</strong>
-                    <span className={`cp-pill ${m.isPublished ? "is-ok" : "is-off"}`}>{m.isPublished ? "Published" : "Draft"}</span>
-                </div>
-                <ol>
-                    {PROFILE_SECTIONS.map((s, k) => (
-                        <li key={s.label}>
-                            <button type="button" className={`cp-rail-item ${section === k ? "is-active" : ""}`} aria-current={section === k ? "true" : undefined} onClick={() => setSection(k)}>
-                                <span className="cp-rail-no">{k + 1}</span>
-                                <span className="cp-rail-text"><strong>{s.label}</strong><small>{s.hint}</small></span>
-                                {errCount(k) > 0 && <span className="cp-badge-error">{errCount(k)}</span>}
-                            </button>
-                        </li>
-                    ))}
-                </ol>
-            </nav>
-            <div className="cp-panel" key={`${m.id}-${section}`}>
-                <ProfileSection index={section} m={m} i={i} catalog={catalog} />
-            </div>
+            {rows.length > shown && <button type="button" className="cp-btn-outline cp-more" onClick={() => setShown((n) => n + LIMITS.page)}>Show more ({rows.length - shown} left)</button>}
         </div>
     );
 }
 
-function ProfileSection({ index, m, i, catalog }) {
-    const { data, edit, pickMedia, go, catName } = useCtx();
-    const upd = (patch) => edit((d) => { Object.assign(d.members[i], patch); });
-    const setLinks = (key, items) => edit((d) => { d.members[i].links[key] = items; });
-    const head = PROFILE_SECTIONS[index];
-    const title = (
-        <PanelHead title={`${index + 1}. ${head.label}`} text={
-            ["The basics shown at the top of the profile and in the directory.", "A short biography in the member's own voice or in the third person.", "One qualification per line, newest first.",
-                "Expertise and research interests. Separate items with commas or new lines.", "Where visitors can reach the member and find their academic profiles.", "Memberships of professional bodies, committees and appointments.",
-                "Students and postdoctoral researchers linked to this member. Edit them on the student and postdoc cards.", "Research groups the member belongs to.", "Projects the member works on.", "Grants the member leads or takes part in.",
-                "Patents, prototypes and other innovations the member contributed to.", "Organisations and agreements the member represents.", "Shown from the Publications, Citations and Awards modules. Nothing here is edited on this page."][index]
-        } />
-    );
+/* ------------------------------ 2. groups ------------------------------ */
 
-    if (index === 0) {
-        const featuredCount = data.members.filter((x) => x.isFeatured).length;
-        return (
-            <>
-                {title}
-                <div className="cp-grid-2">
-                    <Field label="Full name" errorKey={`m.${m.id}.fullName`} value={m.fullName} onChange={(v) => upd({ fullName: v, slug: !m.slug || m.slug === slugify(m.fullName) ? slugify(v) : m.slug })} />
-                    <Field label="Web address (slug)" errorKey={`m.${m.id}.slug`} value={m.slug} hint={`/people/${m.slug || "…"}`} onChange={(v) => upd({ slug: slugify(v) })} />
-                </div>
-                <div className="cp-grid-2">
-                    <Select label="Category" value={m.categoryId} errorKey={`m.${m.id}.categoryId`} empty="Choose a category" options={data.categories.map((c) => ({ value: c.id, label: c.name }))} onChange={(v) => upd({ categoryId: v ? Number(v) || v : null })} />
-                    <Select label="Status" value={m.status} options={MEMBER_STATUS} onChange={(v) => upd({ status: v })} />
-                </div>
-                <div className="cp-grid-2">
-                    <Field label="Designation" errorKey={`m.${m.id}.designation`} value={m.designation} hint="For example Professor or Senior Lecturer" onChange={(v) => upd({ designation: v })} />
-                    <Field label="Role in the centre" value={m.coeRole} hint="For example Director or Group leader" onChange={(v) => upd({ coeRole: v })} />
-                </div>
-                <div className="cp-grid-2">
-                    <Field label="Member since (year)" type="number" min={YEAR_MIN} maxValue={YEAR_MAX} value={m.membershipStart} onChange={(v) => upd({ membershipStart: toYear(v) })} />
-                    <Field label="Member until (year)" type="number" min={YEAR_MIN} maxValue={YEAR_MAX} errorKey={`m.${m.id}.years`} value={m.membershipEnd} hint="Leave empty if still a member" onChange={(v) => upd({ membershipEnd: toYear(v) })} />
-                </div>
-                <MediaSlot label="Photo" mediaId={m.photoId} onPick={() => pickMedia({ type: "image", onSelect: (x) => upd({ photoId: x.id }) })} onClear={() => upd({ photoId: null })} />
-                <div className="cp-block cp-switches">
-                    <Switch checked={m.isPublished} label={m.isPublished ? "Published on the website" : "Draft, not on the website"} onChange={(v) => upd({ isPublished: v, isFeatured: v ? m.isFeatured : false })} />
-                    <Switch checked={m.isFeatured} disabled={!m.isPublished || (!m.isFeatured && featuredCount >= LIMITS.featured)} label={`Featured on the Home page (${featuredCount} of ${LIMITS.featured})`} onChange={(v) => upd({ isFeatured: v })} />
-                    {m.isPublished === false && <small>Publish the member before featuring them on Home.</small>}
-                </div>
-            </>
-        );
-    }
-    if (index === 1) return <>{title}<Field label="Biography" textarea rows={10} value={m.biography} onChange={(v) => upd({ biography: v })} /></>;
-    if (index === 2) return <>{title}<Field label="Qualifications" textarea rows={6} value={m.qualifications} hint="One per line" onChange={(v) => upd({ qualifications: v })} /></>;
-    if (index === 3) return (
-        <>
-            {title}
-            <Field label="Expertise" textarea rows={3} value={m.expertise} onChange={(v) => upd({ expertise: v })} />
-            <Field label="Research interests" textarea rows={3} value={m.researchInterests} onChange={(v) => upd({ researchInterests: v })} />
-            {splitList(`${m.expertise},${m.researchInterests}`).length > 0 && <div className="cp-tags">{splitList(`${m.expertise},${m.researchInterests}`).map((t) => <span key={t} className="cp-tag">{t}</span>)}</div>}
-        </>
-    );
-    if (index === 4) return (
-        <>
-            {title}
-            <div className="cp-stack">
-                <Field label="Email" type="email" errorKey={`m.${m.id}.email`} value={m.email} onChange={(v) => upd({ email: v })} />
-                <Field label="Scopus profile" placeholder="https://" errorKey={`m.${m.id}.scopusUrl`} value={m.scopusUrl} onChange={(v) => upd({ scopusUrl: v })} />
-                <Field label="Google Scholar profile" placeholder="https://" errorKey={`m.${m.id}.scholarUrl`} value={m.scholarUrl} onChange={(v) => upd({ scholarUrl: v })} />
-                <Field label="ORCID" placeholder="https://orcid.org/" errorKey={`m.${m.id}.orcidUrl`} value={m.orcidUrl} onChange={(v) => upd({ orcidUrl: v })} />
-            </div>
-        </>
-    );
-    if (index === 5) {
-        return (
-            <>
-                {title}
-                <div className="cp-block-head">
-                    <small>{m.roles.length} role{m.roles.length === 1 ? "" : "s"}</small>
-                    <button type="button" className="cp-btn-small" onClick={() => edit((d) => { d.members[i].roles.push({ id: uid(), orgName: "", roleTitle: "", roleType: "committee", startYear: "", endYear: "" }); })}><Icon name="plus" size={15} /> Add role</button>
-                </div>
-                {m.roles.length === 0 && <p className="cp-empty">No roles yet.</p>}
-                <ol className="cp-list">
-                    {m.roles.map((r, k) => (
-                        <li key={r.id} className="cp-card">
+function GroupsTab() {
+    const { c, edit, askDelete, errors } = useCtx();
+    const sup = supOf(c);
+    const countOf = (id) => c.people.filter((p) => p.group === id).length;
+
+    const rename = (i, next) => edit((d) => {
+        const old = d.groups[i].id;
+        d.groups[i].id = next;
+        d.people.forEach((p) => { if (p.group === old) p.group = next; });
+        if (d.leadership.group === old) d.leadership.group = next;
+        d.early.groups = d.early.groups.map((g) => (g === old ? next : g));
+        const sp = supOf(d);
+        d.supervision = { ...sp, supervisorGroups: sp.supervisorGroups.map((g) => (g === old ? next : g)), studentGroups: sp.studentGroups.map((g) => (g === old ? next : g)) };
+        d.hero.stats.forEach((s) => { if (s.group === old) s.group = next; });
+    });
+
+    return (
+        <div className="cp-panel">
+            <PanelHead title="Categories" text="A category is the group a person belongs to, like Research Fellow or Postgraduate Student. Categories become the filter buttons on the page. A category that still has people in it cannot be deleted, so move the people first.">
+                <button type="button" className="cp-btn-small" onClick={() => edit((d) => { d.groups.push({ id: uid("g"), tab: "", label: "", tag: "" }); })}><Icon name="plus" size={15} /> Add category</button>
+            </PanelHead>
+            {c.groups.length === 0 && <p className="cp-empty">No categories yet.</p>}
+            <ol className="cp-list">
+                {c.groups.map((g, i) => {
+                    const n = countOf(g.id);
+                    return (
+                        <li key={g.id} className="cp-card">
                             <div className="cp-card-top">
-                                <span className="cp-no">{k + 1}</span>
-                                <strong>{r.roleTitle || "New role"}{r.orgName ? ` · ${r.orgName}` : ""}</strong>
-                                <Mover index={k} count={m.roles.length} deleteLabel={`Delete ${r.roleTitle || "role"}`}
-                                    onMove={(to) => edit((d) => move(d.members[i].roles, k, to))}
-                                    onDelete={() => edit((d) => { d.members[i].roles.splice(k, 1); })} />
+                                <span className="cp-no">{i + 1}</span>
+                                <strong>{g.label || "New category"}</strong>
+                                <span className="cp-pill">{n} {n === 1 ? "person" : "people"}</span>
+                                <Mover index={i} count={c.groups.length} deleteLabel={`Delete ${g.label || "group"}`} deleteDisabled={n > 0} deleteTitle={n > 0 ? "Move its people first" : undefined}
+                                    onMove={(to) => edit((d) => move(d.groups, i, to))}
+                                    onDelete={() => askDelete({ what: g.label || "this category", note: c.leadership.group === g.id || c.early.groups.includes(g.id) ? "It is also used by a section; that section will need a new group." : undefined, onConfirm: () => edit((d) => { d.groups.splice(i, 1); d.early.groups = d.early.groups.filter((x) => x !== g.id); const sp = supOf(d); d.supervision = { ...sp, supervisorGroups: sp.supervisorGroups.filter((x) => x !== g.id), studentGroups: sp.studentGroups.filter((x) => x !== g.id) }; }) })} />
                             </div>
                             <div className="cp-grid-2">
-                                <Field label="Organisation" errorKey={`m.${m.id}.role.${r.id}.org`} value={r.orgName} onChange={(v) => edit((d) => { d.members[i].roles[k].orgName = v; })} />
-                                <Field label="Role or title" errorKey={`m.${m.id}.role.${r.id}.title`} value={r.roleTitle} onChange={(v) => edit((d) => { d.members[i].roles[k].roleTitle = v; })} />
+                                <Field label="Filter button label" errorKey={`g.${g.id}.tab`} value={g.tab} hint="Short, for example Research Fellows" onChange={(v) => edit((d) => { d.groups[i].tab = v; })} />
+                                <Field label="Full title" errorKey={`g.${g.id}.label`} value={g.label} hint="For example Research Fellow" onChange={(v) => edit((d) => { d.groups[i].label = v; })} />
                             </div>
-                            <div className="cp-grid-3">
-                                <Select label="Type" value={r.roleType} options={ROLE_TYPES} onChange={(v) => edit((d) => { d.members[i].roles[k].roleType = v; })} />
-                                <Field label="From (year)" type="number" min={YEAR_MIN} maxValue={YEAR_MAX} value={r.startYear} onChange={(v) => edit((d) => { d.members[i].roles[k].startYear = toYear(v); })} />
-                                <Field label="Until (year)" type="number" min={YEAR_MIN} maxValue={YEAR_MAX} errorKey={`m.${m.id}.role.${r.id}.end`} value={r.endYear} onChange={(v) => edit((d) => { d.members[i].roles[k].endYear = toYear(v); })} />
+                            <div className="cp-grid-2">
+                                <Field label="Rail chip" value={g.tag} hint="Tiny label on the Next generation rail" onChange={(v) => edit((d) => { d.groups[i].tag = v; })} />
+                                <details className="cp-adv"><summary>Advanced: category id (most people never need this)</summary><Field label="Category id" errorKey={`g.${g.id}.id`} value={g.id} hint="Used inside the website. People and sections follow if you change it." onChange={(v) => rename(i, slugify(v))} /></details>
                             </div>
+                        </li>
+                    );
+                })}
+            </ol>
+
+            <Block title="Who supervises whom?" focusSec="directory" text="Each research fellow has their own postgraduate students, and some have none. Tick the categories that supervise and the categories that are supervised. Then open a person on the People tab to pick their supervisor or see their students.">
+                <div className="cp-grid-2">
+                    {[["supervisorGroups", "Categories that supervise"], ["studentGroups", "Categories that are supervised"]].map(([key, label]) => (
+                        <fieldset key={key} className={`cp-fieldset ${errors["sup.groups"] ? "has-error" : ""}`}>
+                            <legend>{label}</legend>
+                            <div className="cp-checks">
+                                {c.groups.map((g) => (
+                                    <label key={g.id} className="cp-check">
+                                        <input type="checkbox" checked={sup[key].includes(g.id)} onChange={(e) => edit((d) => { const sp = supOf(d); d.supervision = { ...sp, [key]: e.target.checked ? [...sp[key], g.id] : sp[key].filter((x) => x !== g.id) }; })} />
+                                        <span>{g.label}</span>
+                                    </label>
+                                ))}
+                            </div>
+                        </fieldset>
+                    ))}
+                </div>
+                {errors["sup.groups"] && <em className="cp-error"><Icon name="alert" size={13} /> {errors["sup.groups"]}</em>}
+            </Block>
+        </div>
+    );
+}
+
+/* ------------------------------- 3. hero ------------------------------- */
+
+function HeroTab() {
+    const { c, edit } = useCtx();
+    const h = c.hero;
+    const set = (patch) => edit((d) => { Object.assign(d.hero, patch); });
+    const stats = h.stats.map((s, i) => ({ s, i }));
+    const groupOptions = c.groups.map((g) => ({ value: g.id, label: g.label }));
+    const targets = NAV_TARGETS.map((id) => ({ value: id, label: c.sections.find((s) => s.id === id)?.label || id }));
+
+    const kindOf = (s) => (s.all ? "all" : s.group ? "group" : "value");
+    const setKind = (i, kind) => edit((d) => {
+        const s = d.hero.stats[i];
+        const base = { label: s.label, note: s.note, suffix: s.suffix || "" };
+        d.hero.stats[i] = kind === "all" ? { ...base, all: true } : kind === "group" ? { ...base, group: d.groups[0]?.id || "" } : { ...base, value: 0 };
+    });
+    const countFor = (s) => (s.all ? c.people.length : s.group ? c.people.filter((p) => p.group === s.group).length : Number(s.value) || 0);
+
+    return (
+        <div className="cp-panel">
+            <PanelHead title="Hero" text="The big opening block at the top of the People page." />
+
+            <Block title="Headline" focusSec="hero" text="Each line sits on its own row. One line can be highlighted in colour.">
+                <div className="cp-stack">
+                    <Field label="Small label above the headline" value={h.eyebrow} onChange={(v) => set({ eyebrow: v })} />
+                    <ol className="cp-list">
+                        {h.headline.map((l, k) => (
+                            <li key={k} className="cp-row">
+                                <span className="cp-no">{k + 1}</span>
+                                <div className="cp-row-main">
+                                    <Field label={`Line ${k + 1}`} value={l} onChange={(v) => edit((d) => { const was = d.hero.headline[k]; d.hero.headline[k] = v; if (d.hero.highlight === was) d.hero.highlight = v; })} />
+                                </div>
+                                <Mover index={k} count={h.headline.length} deleteLabel={`Delete line ${k + 1}`} deleteDisabled={h.headline.length <= 1}
+                                    onMove={(to) => edit((d) => move(d.hero.headline, k, to))}
+                                    onDelete={() => edit((d) => { const [gone] = d.hero.headline.splice(k, 1); if (d.hero.highlight === gone) d.hero.highlight = ""; })} />
+                            </li>
+                        ))}
+                    </ol>
+                    <div className="cp-inline">
+                        <button type="button" className="cp-btn-small" disabled={h.headline.length >= LIMITS.headline} onClick={() => edit((d) => { d.hero.headline.push(""); })}><Icon name="plus" size={15} /> Add line</button>
+                        <Select label="Highlighted line" value={h.highlight} errorKey="hero.highlight" empty="None" options={h.headline.filter((l) => l.trim()).map((l) => ({ value: l, label: l }))} onChange={(v) => set({ highlight: v })} />
+                    </div>
+                    <Field label="Intro text" textarea rows={3} errorKey="hero.lead" value={h.lead} onChange={(v) => set({ lead: v })} />
+                    <PhotoField value={h.image} name="Hero" errorKey="hero.image" onChange={(v) => set({ image: v })} />
+                </div>
+            </Block>
+
+            <Block title="Buttons" focusSec="hero">
+                <div className="cp-grid-2">
+                    <div className="cp-stack">
+                        <Field label="Main button label" errorKey="hero.primary.label" value={h.primary.label} onChange={(v) => edit((d) => { d.hero.primary.label = v; })} />
+                        <Select label="Main button scrolls to" value={h.primary.target} options={targets} onChange={(v) => edit((d) => { d.hero.primary.target = v; })} />
+                    </div>
+                    <div className="cp-stack">
+                        <Field label="Second button label" errorKey="hero.secondary.label" value={h.secondary.label} onChange={(v) => edit((d) => { d.hero.secondary.label = v; })} />
+                        <Field label="Second button link" errorKey="hero.secondary.href" value={h.secondary.href} hint="For example /research/opportunities" onChange={(v) => edit((d) => { d.hero.secondary.href = v; })} />
+                    </div>
+                </div>
+            </Block>
+
+            <Block title="“At a glance” bar" focusSec="hero">
+                <div className="cp-grid-2">
+                    <Field label="Bar title" value={h.caption?.place} onChange={(v) => edit((d) => { d.hero.caption = { ...(d.hero.caption || {}), place: v }; })} />
+                    <Field label="Bar note" value={h.caption?.note} onChange={(v) => edit((d) => { d.hero.caption = { ...(d.hero.caption || {}), note: v }; })} />
+                </div>
+            </Block>
+
+            <Block title="Numbers" focusSec="hero" text="Counted numbers update by themselves when people are added or removed."
+                action={<button type="button" className="cp-btn-small" onClick={() => edit((d) => { d.hero.stats.push({ all: true, suffix: "", label: "", note: "" }); })}><Icon name="plus" size={15} /> Add number</button>}>
+                {stats.length === 0 && <p className="cp-empty">No numbers yet.</p>}
+                <ol className="cp-list">
+                    {stats.map(({ s, i }) => {
+                        const kind = kindOf(s);
+                        return (
+                            <li key={i} className="cp-card">
+                                <div className="cp-card-top">
+                                    <span className="cp-no">{i + 1}</span>
+                                    <strong>{s.label || "New number"}</strong>
+                                    <span className="cp-pill is-info">Shows {countFor(s)}{s.suffix || ""}</span>
+                                    <Mover index={i} count={stats.length} deleteLabel={`Delete ${s.label || "number"}`}
+                                        onMove={(to) => edit((d) => move(d.hero.stats, i, to))}
+                                        onDelete={() => edit((d) => { d.hero.stats.splice(i, 1); })} />
+                                </div>
+                                <div className="cp-grid-2">
+                                    <Field label="Label" errorKey={`hero.stat.${i}.label`} value={s.label} onChange={(v) => edit((d) => { d.hero.stats[i].label = v; })} />
+                                    <Field label="Small note" value={s.note} onChange={(v) => edit((d) => { d.hero.stats[i].note = v; })} />
+                                </div>
+                                <div className="cp-grid-3 is-even">
+                                    <Select label="Where the number comes from" value={kind} options={STAT_KINDS} onChange={(v) => setKind(i, v)} />
+                                    {kind === "group" && <Select label="Category" value={s.group} errorKey={`hero.stat.${i}.group`} options={groupOptions} empty="Choose a category" onChange={(v) => edit((d) => { d.hero.stats[i].group = v; })} />}
+                                    {kind === "value" && <Field label="Number" type="number" min={0} errorKey={`hero.stat.${i}.value`} value={s.value} onChange={(v) => edit((d) => { d.hero.stats[i].value = v === "" ? "" : Number(v); })} />}
+                                    <Field label="After the number" value={s.suffix} hint="For example + or %" onChange={(v) => edit((d) => { d.hero.stats[i].suffix = v; })} />
+                                </div>
+                            </li>
+                        );
+                    })}
+                </ol>
+            </Block>
+        </div>
+    );
+}
+
+/* ----------------------------- 4. sections ----------------------------- */
+
+function SectionsTab() {
+    const { c, edit, errors } = useCtx();
+    const groupOptions = c.groups.map((g) => ({ value: g.id, label: g.label }));
+
+    return (
+        <div className="cp-panel">
+            <PanelHead title="Sections" text="Order, visibility and look of each block on the People page, plus the words inside them." />
+
+            <Block title="Order and visibility" text="The hero always stays first. Turn “In menu” off to keep a section out of the sticky menu.">
+                <ol className="cp-list">
+                    {c.sections.map((s, i) => {
+                        const isHero = s.id === "hero";
+                        return (
+                            <li key={s.id} className="cp-card">
+                                <div className="cp-card-top">
+                                    <span className="cp-no">{i + 1}</span>
+                                    <strong>{s.label}</strong>
+                                    <span className={`cp-pill ${s.visible ? "is-ok" : "is-off"}`}>{s.visible ? "Visible" : "Hidden"}</span>
+                                    {isHero ? <Mover noMove noDelete /> : (
+                                        <div className="cp-mover">
+                                            <button type="button" className="cp-iconbtn" disabled={i <= 1} onClick={() => edit((d) => move(d.sections, i, i - 1))} aria-label="Move up"><Icon name="up" size={16} /></button>
+                                            <button type="button" className="cp-iconbtn" disabled={i === c.sections.length - 1} onClick={() => edit((d) => move(d.sections, i, i + 1))} aria-label="Move down"><Icon name="down" size={16} /></button>
+                                        </div>
+                                    )}
+                                </div>
+                                <div className="cp-grid-3 is-even">
+                                    <Field label="Menu label" errorKey={`s.${s.id}.label`} value={s.label} onChange={(v) => edit((d) => { d.sections[i].label = v; })} />
+                                    {!isHero && <Select label="Background" value={s.tone || "dark"} options={TONES} onChange={(v) => edit((d) => { d.sections[i].tone = v; })} />}
+                                    <div className="cp-switches">
+                                        <Switch checked={s.visible} label="Show on the page" onChange={(v) => edit((d) => { d.sections[i].visible = v; })} />
+                                        {!isHero && <Switch checked={s.nav !== false} label="In the sticky menu" onChange={(v) => edit((d) => { d.sections[i].nav = v; })} />}
+                                    </div>
+                                </div>
+                            </li>
+                        );
+                    })}
+                </ol>
+            </Block>
+
+            <Block title="Leadership" focusSec="leadership" text="Big cards for one group.">
+                <div className="cp-stack">
+                    <div className="cp-grid-2">
+                        <Field label="Small label" value={c.leadership.eyebrow} onChange={(v) => edit((d) => { d.leadership.eyebrow = v; })} />
+                        <Field label="Title" errorKey="lead.title" value={c.leadership.title} onChange={(v) => edit((d) => { d.leadership.title = v; })} />
+                    </div>
+                    <Field label="Text" textarea rows={2} value={c.leadership.text} onChange={(v) => edit((d) => { d.leadership.text = v; })} />
+                    <div className="cp-grid-2">
+                        <Select label="Category shown as big cards" value={c.leadership.group} errorKey="lead.group" empty="Choose a category" options={groupOptions} onChange={(v) => edit((d) => { d.leadership.group = v; })} />
+                        <Field label="Card link text" value={c.leadership.cardLink} onChange={(v) => edit((d) => { d.leadership.cardLink = v; })} />
+                    </div>
+                </div>
+            </Block>
+
+            <Block title="Directory" focusSec="directory" text="The filterable list of everyone.">
+                <div className="cp-stack">
+                    <div className="cp-grid-2">
+                        <Field label="Small label" value={c.directory.eyebrow} onChange={(v) => edit((d) => { d.directory.eyebrow = v; })} />
+                        <Field label="Title" errorKey="dir.title" value={c.directory.title} onChange={(v) => edit((d) => { d.directory.title = v; })} />
+                    </div>
+                    <Field label="Text" textarea rows={2} value={c.directory.text} onChange={(v) => edit((d) => { d.directory.text = v; })} />
+                    <div className="cp-grid-2">
+                        <Field label="“Everyone” button" value={c.directory.allLabel} onChange={(v) => edit((d) => { d.directory.allLabel = v; })} />
+                        <Field label="Search placeholder" value={c.directory.searchPlaceholder} onChange={(v) => edit((d) => { d.directory.searchPlaceholder = v; })} />
+                    </div>
+                    <div className="cp-grid-2">
+                        <Field label="No results message" value={c.directory.empty} onChange={(v) => edit((d) => { d.directory.empty = v; })} />
+                        <Field label="Clear filters button" value={c.directory.clear} onChange={(v) => edit((d) => { d.directory.clear = v; })} />
+                    </div>
+                </div>
+            </Block>
+
+            <Block title="Next generation" focusSec="early" text="The scrolling rail.">
+                <div className="cp-stack">
+                    <div className="cp-grid-2">
+                        <Field label="Small label" value={c.early.eyebrow} onChange={(v) => edit((d) => { d.early.eyebrow = v; })} />
+                        <Field label="Title" errorKey="early.title" value={c.early.title} onChange={(v) => edit((d) => { d.early.title = v; })} />
+                    </div>
+                    <Field label="Text" textarea rows={2} value={c.early.text} onChange={(v) => edit((d) => { d.early.text = v; })} />
+                    <fieldset className={`cp-fieldset ${errors["early.groups"] ? "has-error" : ""}`}>
+                        <legend>Categories shown in the rail</legend>
+                        <div className="cp-checks">
+                            {c.groups.map((g) => (
+                                <label key={g.id} className="cp-check">
+                                    <input type="checkbox" checked={c.early.groups.includes(g.id)} onChange={(e) => edit((d) => { d.early.groups = e.target.checked ? [...d.early.groups, g.id] : d.early.groups.filter((x) => x !== g.id); })} />
+                                    <span>{g.label}</span>
+                                </label>
+                            ))}
+                        </div>
+                    </fieldset>
+                </div>
+            </Block>
+        </div>
+    );
+}
+
+/* -------------------------- 5. join us and ticker -------------------------- */
+
+function JoinTab() {
+    const { c, edit, errors } = useCtx();
+    return (
+        <div className="cp-panel">
+            <PanelHead title="Join us and ticker" text="The closing call to action, the scrolling word strip and page-wide settings." />
+
+            <Block title="Call to action" focusSec="cta">
+                <div className="cp-stack">
+                    <Field label="Title" errorKey="cta.title" value={c.cta.title} onChange={(v) => edit((d) => { d.cta.title = v; })} />
+                    <Field label="Text" textarea rows={2} value={c.cta.text} onChange={(v) => edit((d) => { d.cta.text = v; })} />
+                    <Field label="Footer line" value={c.cta.footer} onChange={(v) => edit((d) => { d.cta.footer = v; })} />
+                </div>
+            </Block>
+
+            <Block title="Links" focusSec="cta" text="The numbered link cards on the right."
+                action={<button type="button" className="cp-btn-small" onClick={() => edit((d) => { d.cta.items.push({ id: uid("c"), title: "", text: "", href: "/" }); })}><Icon name="plus" size={15} /> Add link</button>}>
+                {c.cta.items.length === 0 && <p className="cp-empty">No links yet.</p>}
+                <ol className="cp-list">
+                    {c.cta.items.map((it, i) => (
+                        <li key={it.id} className="cp-card">
+                            <div className="cp-card-top">
+                                <span className="cp-no">{i + 1}</span>
+                                <strong>{it.title || "New link"}</strong>
+                                <Mover index={i} count={c.cta.items.length} deleteLabel={`Delete ${it.title || "link"}`}
+                                    onMove={(to) => edit((d) => move(d.cta.items, i, to))}
+                                    onDelete={() => edit((d) => { d.cta.items.splice(i, 1); })} />
+                            </div>
+                            <div className="cp-grid-2">
+                                <Field label="Title" errorKey={`cta.${it.id}.title`} value={it.title} onChange={(v) => edit((d) => { d.cta.items[i].title = v; })} />
+                                <Field label="Link" errorKey={`cta.${it.id}.href`} value={it.href} onChange={(v) => edit((d) => { d.cta.items[i].href = v; })} />
+                            </div>
+                            <Field label="Small text" value={it.text} onChange={(v) => edit((d) => { d.cta.items[i].text = v; })} />
                         </li>
                     ))}
                 </ol>
-            </>
-        );
-    }
-    if (index === 6) {
-        const students = data.students.filter((s) => s.supervisors.some((x) => idEq(x.id, m.id)));
-        const postdocs = data.postdocs.filter((p) => p.mentors.some((x) => idEq(x.id, m.id)));
-        return (
-            <>
-                {title}
-                <div className="cp-block-head"><h3>Postgraduate students</h3><button type="button" className="cp-btn-small" onClick={() => go("postgraduate")}>Open students</button></div>
-                {students.length === 0 && <p className="cp-empty">No students linked to this member.</p>}
-                <ul className="cp-list">{students.map((s) => <li key={s.id} className="cp-readrow"><strong>{s.fullName}</strong><span>{s.level} · {labelOf(STUDENT_STATUS, s.status)}</span><em className="cp-pill">{labelOf(SUPERVISION_ROLES, s.supervisors.find((x) => idEq(x.id, m.id)).role)}</em></li>)}</ul>
-                <div className="cp-block-head"><h3>Postdoctoral researchers</h3><button type="button" className="cp-btn-small" onClick={() => go("postdoctoral")}>Open postdocs</button></div>
-                {postdocs.length === 0 && <p className="cp-empty">No postdoctoral researchers linked to this member.</p>}
-                <ul className="cp-list">{postdocs.map((p) => <li key={p.id} className="cp-readrow"><strong>{p.fullName}</strong><span>{labelOf(POSTDOC_STATUS, p.status)}</span><em className="cp-pill">{p.mentors.find((x) => idEq(x.id, m.id)).role || "Mentor"}</em></li>)}</ul>
-            </>
-        );
-    }
-    const linkSections = {
-        7: { key: "groups", options: catalog.groups, title: "Add a research group", role: "Role in the group", empty: "Not in any research group." },
-        8: { key: "projects", options: catalog.projects, title: "Add a project", role: "Role in the project", empty: "No projects linked." },
-        9: { key: "grants", options: catalog.grants, title: "Add a grant", role: "Role in the grant", empty: "No grants linked." },
-        10: { key: "innovations", options: catalog.innovations, title: "Add an innovation", role: "Contribution", empty: "No innovations linked." },
-        11: { key: "linkages", options: catalog.linkages, title: "Add a linkage", role: "Role in the linkage", empty: "No linkages linked." },
-    }[index];
-    if (linkSections) {
-        return (
-            <>
-                {title}
-                <LinkPicker title={linkSections.title} roleLabel={linkSections.role} emptyText={linkSections.empty}
-                    options={linkSections.options.map((o) => ({ id: o.id, label: o.name }))} items={m.links[linkSections.key]} onChange={(items) => setLinks(linkSections.key, items)} />
-            </>
-        );
-    }
-    const pubs = catalog.publications.filter((p) => p.authorIds.some((a) => idEq(a, m.id)));
-    const cites = catalog.citations.filter((c) => idEq(c.memberId, m.id));
-    const awards = catalog.awards.filter((a) => idEq(a.memberId, m.id));
-    return (
-        <>
-            {title}
-            <p className="cp-note"><Icon name="lock" size={16} /><span>Read only. Link authors in <b>Publications and Impact → Author-to-member linking</b>, citations in <b>Citations and research impact</b>, and awards in <b>About → Awards and Recognition</b>.</span></p>
-            <div className="cp-block-head"><h3>Publications ({pubs.length})</h3></div>
-            {pubs.length === 0 && <p className="cp-empty">No publications linked.</p>}
-            <ul className="cp-list">{pubs.map((p) => <li key={p.id} className="cp-readrow"><strong>{p.title}</strong><span>{p.year}</span></li>)}</ul>
-            <div className="cp-block-head"><h3>Citation profiles</h3></div>
-            {cites.length === 0 && <p className="cp-empty">No citation profile yet.</p>}
-            <ul className="cp-list">{cites.map((c) => <li key={c.source} className="cp-readrow"><strong>{c.source}</strong><span>{c.total} citations · h-index {c.h} · i10 {c.i10}</span></li>)}</ul>
-            <div className="cp-block-head"><h3>Awards ({awards.length})</h3></div>
-            {awards.length === 0 && <p className="cp-empty">No member awards yet.</p>}
-            <ul className="cp-list">{awards.map((a) => <li key={a.id} className="cp-readrow"><strong>{a.title}</strong><span>{a.year}</span></li>)}</ul>
-        </>
-    );
-}
+            </Block>
 
-/* ------------------------ 3. postdoctoral researchers ------------------------ */
-
-function PostdocView() {
-    const { data, edit, errors, askDelete, pickMedia } = useCtx();
-    const [q, setQ] = useState("");
-    const [status, setStatus] = useState("all");
-    const [openId, setOpenId] = useState(null);
-    const counts = { all: data.postdocs.length, current: data.postdocs.filter((p) => p.status === "current").length, former: data.postdocs.filter((p) => p.status === "former").length };
-    const term = q.trim().toLowerCase();
-    const shown = data.postdocs.map((p, i) => ({ p, i })).filter(({ p }) => (status === "all" || p.status === status) && (!term || `${p.fullName} ${p.researchTopic}`.toLowerCase().includes(term)));
-    const mentorOptions = data.members.map((m) => ({ id: m.id, label: m.fullName || "Unnamed member" }));
-
-    return (
-        <div className="cp-panel">
-            <PanelHead title="Postdoctoral researchers" text="Shown on the People page under Postdoctoral researchers. Mentors are chosen from the member directory.">
-                <button type="button" className="cp-btn-small" onClick={() => { const id = uid(); edit((d) => { d.postdocs.push({ id, photoId: null, fullName: "", researchTopic: "", appointmentStart: "", appointmentEnd: "", status: "current", isPublished: false, mentors: [] }); }); setOpenId(id); }}><Icon name="plus" size={15} /> Add researcher</button>
-            </PanelHead>
-            <div className="cp-toolbar is-two"><SearchBox value={q} onChange={setQ} placeholder="Search name or topic" /></div>
-            <Chips label="Filter by status" value={status} onChange={setStatus} counts={counts} options={[{ value: "all", label: "All" }, ...POSTDOC_STATUS]} />
-            {shown.length === 0 && <p className="cp-empty">No postdoctoral researchers to show.</p>}
-            <ol className="cp-list">
-                {shown.map(({ p, i }) => {
-                    const open = openId === p.id;
-                    const bad = Object.keys(errors).filter((k) => k.startsWith(`p.${p.id}.`)).length;
-                    return (
-                        <li key={p.id} className="cp-card">
-                            <div className="cp-card-top">
-                                <button type="button" className="cp-toggle" aria-expanded={open} onClick={() => setOpenId(open ? null : p.id)}>
-                                    <Avatar mediaId={p.photoId} name={p.fullName} />
-                                    <span className="cp-toggle-text"><strong>{p.fullName || "New researcher"}</strong><small>{p.researchTopic || "No topic yet"}</small></span>
-                                    <Icon name={open ? "up" : "down"} size={17} />
-                                </button>
-                                {bad > 0 && <span className="cp-badge-error">{bad}</span>}
-                                <span className={`cp-pill ${p.status === "current" ? "is-ok" : "is-off"}`}>{labelOf(POSTDOC_STATUS, p.status)}</span>
-                                <span className={`cp-pill ${p.isPublished ? "is-ok" : "is-warn"}`}>{p.isPublished ? "Published" : "Draft"}</span>
-                                <Mover noMove deleteLabel={`Delete ${p.fullName || "researcher"}`} onDelete={() => askDelete({ what: p.fullName || "this researcher", onConfirm: () => edit((d) => { d.postdocs.splice(i, 1); }) })} />
-                            </div>
-                            {open && (
-                                <div className="cp-card-body">
-                                    <div className="cp-grid-2">
-                                        <Field label="Full name" errorKey={`p.${p.id}.fullName`} value={p.fullName} onChange={(v) => edit((d) => { d.postdocs[i].fullName = v; })} />
-                                        <Select label="Status" value={p.status} options={POSTDOC_STATUS} onChange={(v) => edit((d) => { d.postdocs[i].status = v; })} />
-                                    </div>
-                                    <Field label="Research topic" textarea rows={2} errorKey={`p.${p.id}.topic`} value={p.researchTopic} onChange={(v) => edit((d) => { d.postdocs[i].researchTopic = v; })} />
-                                    <div className="cp-grid-2">
-                                        <Field label="Appointment starts" type="date" value={p.appointmentStart} onChange={(v) => edit((d) => { d.postdocs[i].appointmentStart = v; })} />
-                                        <Field label="Appointment ends" type="date" errorKey={`p.${p.id}.end`} value={p.appointmentEnd} onChange={(v) => edit((d) => { d.postdocs[i].appointmentEnd = v; })} hint="Leave empty if ongoing" />
-                                    </div>
-                                    <MediaSlot label="Photo" mediaId={p.photoId} onPick={() => pickMedia({ type: "image", onSelect: (x) => edit((d) => { d.postdocs[i].photoId = x.id; }) })} onClear={() => edit((d) => { d.postdocs[i].photoId = null; })} />
-                                    <LinkPicker title="Mentors" roleLabel="Mentor role" emptyText="No mentor linked yet." options={mentorOptions} items={p.mentors} onChange={(items) => edit((d) => { d.postdocs[i].mentors = items; })} />
-                                    <Switch checked={p.isPublished} label={p.isPublished ? "Published on the website" : "Draft, not on the website"} onChange={(v) => edit((d) => { d.postdocs[i].isPublished = v; })} />
-                                </div>
-                            )}
+            <Block title="Ticker words" focusSec="ticker" text={`The strip of words that scrolls under the menu. Up to ${LIMITS.ticker}.`}
+                action={<button type="button" className="cp-btn-small" disabled={c.ticker.length >= LIMITS.ticker} onClick={() => edit((d) => { d.ticker.push(""); })}><Icon name="plus" size={15} /> Add word</button>}>
+                {errors.ticker && <em className="cp-error"><Icon name="alert" size={13} /> {errors.ticker}</em>}
+                {c.ticker.length === 0 && <p className="cp-empty">No ticker. The strip is hidden.</p>}
+                <ol className="cp-list is-compact">
+                    {c.ticker.map((t, i) => (
+                        <li key={i} className="cp-row is-center">
+                            <span className="cp-no is-flat">{i + 1}</span>
+                            <input className="cp-input" aria-label={`Word ${i + 1}`} value={t} onChange={(e) => edit((d) => { d.ticker[i] = e.target.value; })} />
+                            <Mover index={i} count={c.ticker.length} deleteLabel={`Delete ${t || "word"}`}
+                                onMove={(to) => edit((d) => move(d.ticker, i, to))}
+                                onDelete={() => edit((d) => { d.ticker.splice(i, 1); })} />
                         </li>
-                    );
-                })}
-            </ol>
+                    ))}
+                </ol>
+            </Block>
+
+            <Block title="Page settings">
+                <div className="cp-switches">
+                    <Switch checked={c.settings?.showSlotHints !== false} label="Show “Photo slot” hints on empty photos" onChange={(v) => edit((d) => { d.settings = { ...(d.settings || {}), showSlotHints: v }; })} />
+                    <small>Turn this off before launch so visitors only see a quiet placeholder.</small>
+                </div>
+            </Block>
         </div>
     );
 }
 
-/* ------------------------ 4. postgraduate students ------------------------ */
-
-function StudentView() {
-    const { data, edit, errors, askDelete, pickMedia } = useCtx();
-    const [q, setQ] = useState("");
-    const [status, setStatus] = useState("all");
-    const [level, setLevel] = useState("all");
-    const [openId, setOpenId] = useState(null);
-    const counts = { all: data.students.length, current: data.students.filter((s) => s.status === "current").length, graduated: data.students.filter((s) => s.status === "graduated").length };
-    const term = q.trim().toLowerCase();
-    const shown = data.students.map((s, i) => ({ s, i })).filter(({ s }) => (status === "all" || s.status === status) && (level === "all" || s.level === level) && (!term || `${s.fullName} ${s.researchTitle}`.toLowerCase().includes(term)));
-    const memberOptions = data.members.map((m) => ({ id: m.id, label: m.fullName || "Unnamed member" }));
-
-    return (
-        <div className="cp-panel">
-            <PanelHead title="Postgraduate students and supervision" text="Students are listed as current or as alumni once they graduate. Every published student needs a main supervisor.">
-                <button type="button" className="cp-btn-small" onClick={() => { const id = uid(); edit((d) => { d.students.push({ id, photoId: null, fullName: "", level: "PhD", researchTitle: "", studyStart: "", studyEnd: "", status: "current", alumniPosition: "", isPublished: false, supervisors: [] }); }); setOpenId(id); }}><Icon name="plus" size={15} /> Add student</button>
-            </PanelHead>
-            <div className="cp-toolbar is-two">
-                <SearchBox value={q} onChange={setQ} placeholder="Search name or research title" />
-                <select className="cp-input" aria-label="Level" value={level} onChange={(e) => setLevel(e.target.value)}>
-                    <option value="all">All levels</option>
-                    {LEVELS.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}
-                </select>
-            </div>
-            <Chips label="Filter by status" value={status} onChange={setStatus} counts={counts} options={[{ value: "all", label: "All" }, ...STUDENT_STATUS]} />
-            {shown.length === 0 && <p className="cp-empty">No students to show.</p>}
-            <ol className="cp-list">
-                {shown.map(({ s, i }) => {
-                    const open = openId === s.id;
-                    const bad = Object.keys(errors).filter((k) => k.startsWith(`s.${s.id}.`)).length;
-                    const main = s.supervisors.find((x) => x.role === "main");
-                    const mainName = memberOptions.find((o) => idEq(o.id, main?.id))?.label;
-                    return (
-                        <li key={s.id} className="cp-card">
-                            <div className="cp-card-top">
-                                <button type="button" className="cp-toggle" aria-expanded={open} onClick={() => setOpenId(open ? null : s.id)}>
-                                    <Avatar mediaId={s.photoId} name={s.fullName} />
-                                    <span className="cp-toggle-text"><strong>{s.fullName || "New student"}</strong><small>{s.level} · {mainName ? `Main supervisor: ${mainName}` : "No main supervisor"}</small></span>
-                                    <Icon name={open ? "up" : "down"} size={17} />
-                                </button>
-                                {bad > 0 && <span className="cp-badge-error">{bad}</span>}
-                                <span className={`cp-pill ${s.status === "current" ? "is-ok" : "is-info"}`}>{labelOf(STUDENT_STATUS, s.status)}</span>
-                                <span className={`cp-pill ${s.isPublished ? "is-ok" : "is-warn"}`}>{s.isPublished ? "Published" : "Draft"}</span>
-                                <Mover noMove deleteLabel={`Delete ${s.fullName || "student"}`} onDelete={() => askDelete({ what: s.fullName || "this student", onConfirm: () => edit((d) => { d.students.splice(i, 1); }) })} />
-                            </div>
-                            {open && (
-                                <div className="cp-card-body">
-                                    <div className="cp-grid-3 is-even">
-                                        <Field label="Full name" errorKey={`s.${s.id}.fullName`} value={s.fullName} onChange={(v) => edit((d) => { d.students[i].fullName = v; })} />
-                                        <Select label="Level" value={s.level} options={LEVELS} onChange={(v) => edit((d) => { d.students[i].level = v; })} />
-                                        <Select label="Status" value={s.status} options={STUDENT_STATUS} onChange={(v) => edit((d) => { d.students[i].status = v; })} />
-                                    </div>
-                                    <Field label="Research title" textarea rows={2} errorKey={`s.${s.id}.title`} value={s.researchTitle} onChange={(v) => edit((d) => { d.students[i].researchTitle = v; })} />
-                                    <div className="cp-grid-2">
-                                        <Field label="Study starts" type="date" value={s.studyStart} onChange={(v) => edit((d) => { d.students[i].studyStart = v; })} />
-                                        <Field label="Study ends" type="date" errorKey={`s.${s.id}.end`} value={s.studyEnd} onChange={(v) => edit((d) => { d.students[i].studyEnd = v; })} hint="Leave empty if ongoing" />
-                                    </div>
-                                    {s.status === "graduated" && <Field label="Position after graduating (alumni)" value={s.alumniPosition} hint="Shown on the alumni list" onChange={(v) => edit((d) => { d.students[i].alumniPosition = v; })} />}
-                                    <MediaSlot label="Photo" mediaId={s.photoId} onPick={() => pickMedia({ type: "image", onSelect: (x) => edit((d) => { d.students[i].photoId = x.id; }) })} onClear={() => edit((d) => { d.students[i].photoId = null; })} />
-                                    <div className={`cp-field ${errors[`s.${s.id}.supervisors`] ? "has-error" : ""}`}>
-                                        <LinkPicker title="Supervisors" roleLabel="Supervision role" roleOptions={SUPERVISION_ROLES} emptyText="No supervisor linked yet." options={memberOptions} items={s.supervisors} onChange={(items) => edit((d) => { d.students[i].supervisors = items; })} />
-                                        {errors[`s.${s.id}.supervisors`] && <em className="cp-error"><Icon name="alert" size={13} /> {errors[`s.${s.id}.supervisors`]}</em>}
-                                    </div>
-                                    <Switch checked={s.isPublished} label={s.isPublished ? "Published on the website" : "Draft, not on the website"} onChange={(v) => edit((d) => { d.students[i].isPublished = v; })} />
-                                </div>
-                            )}
-                        </li>
-                    );
-                })}
-            </ol>
-        </div>
-    );
-}
-
-/* --------------------------- history, picker, dialogs --------------------------- */
+/* ------------------------------- history ------------------------------- */
 
 const ACTION_TONE = { CREATE: "is-new", UPDATE: "is-info", PUBLISH: "is-ok", UNPUBLISH: "is-warn", DELETE: "is-danger", RESTORE: "is-ok" };
 
 function HistoryPanel({ history }) {
     return (
-        <div className="cp-panel cp-narrow">
-            <PanelHead title="History" text="Every change in People, from the audit log." />
+        <div className="cp-panel">
+            <PanelHead title="History" text="Every change to the People page, from the audit log." />
             {history.length === 0 && <p className="cp-empty">Nothing recorded yet.</p>}
             <ol className="cp-history">
                 {history.map((h) => (
@@ -980,7 +923,7 @@ function HistoryPanel({ history }) {
                         <div>
                             <strong>{h.label}</strong>
                             <small>{h.user} · {timeAgo(h.at)}</small>
-                            {h.changes?.length > 0 && <ul>{h.changes.map((c, k) => <li key={k}>{c.field}: {c.from} → {c.to}</li>)}</ul>}
+                            {h.changes?.length > 0 && <ul>{h.changes.map((x, k) => <li key={k}>{x.field}: {x.from} → {x.to}</li>)}</ul>}
                         </div>
                     </li>
                 ))}
@@ -989,283 +932,248 @@ function HistoryPanel({ history }) {
     );
 }
 
-function MediaPicker({ state, media, onClose, onUpload }) {
-    const fileRef = useRef(null);
-    const titleId = useId();
-    const list = media.filter((m) => !state.type || m.type === state.type);
-    return (
-        <div className="cp-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-            <div className="cp-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId}>
-                <div className="cp-dialog-head">
-                    <h2 id={titleId}>Media Library</h2>
-                    <button type="button" className="cp-iconbtn" aria-label="Close" onClick={onClose}><Icon name="close" size={16} /></button>
-                </div>
-                <div className="cp-media-grid">
-                    {list.map((m) => (
-                        <button key={m.id} type="button" className="cp-media-item" onClick={() => { state.onSelect(m); onClose(); }}>
-                            <span className="cp-media-preview">{m.url ? <img src={m.url} alt="" /> : <Icon name="image" size={26} />}</span>
-                            <strong>{m.name}</strong>
-                            <small>{m.size}</small>
-                        </button>
-                    ))}
-                    {list.length === 0 && <p className="cp-empty">The library has no images yet.</p>}
-                </div>
-                <div className="cp-dialog-actions">
-                    <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => { if (e.target.files[0]) onUpload(e.target.files[0]); e.target.value = ""; }} />
-                    <button type="button" className="cp-btn-outline" onClick={() => fileRef.current?.click()}><Icon name="upload" size={15} /> Upload new</button>
-                    <button type="button" className="cp-btn-dark" onClick={onClose}>Done</button>
-                </div>
-            </div>
-        </div>
-    );
-}
-
-/* ---------------------- full-page preview (public look) ---------------------- */
+/* ------------------------- live draft preview (right) ------------------------- */
+/* Draws the public People page from the draft in `c`. The frame renders at a real
+   device width (1280 / 820 / 390) and is zoomed to fit the pane, so the layout you
+   see is the layout visitors get. It scrolls to whatever you are editing. */
 
 const SITE_NAV = ["Home", "About", "People", "Research and Innovation", "Publications", "Facilities", "Engagement", "Contact"];
 const DEVICES = [
-    { key: "desktop", label: "Desktop", width: null },
+    { key: "desktop", label: "Desktop", width: 1280 },
     { key: "tablet", label: "Tablet", width: 820 },
     { key: "mobile", label: "Mobile", width: 390 },
 ];
 
-function PreviewModal({ data, media, catalog, view, memberId, onClose, previewUrl }) {
+function Face({ p, hints }) {
+    const src = photoUrl(p);
+    const [failed, setFailed] = useState(false);
+    useEffect(() => setFailed(false), [src]);
+    return <span className="cpv-face">{src && !failed ? <img src={src} alt="" onError={() => setFailed(true)} /> : hints ? "Photo" : initialsOf(p.name)}</span>;
+}
+
+function LivePreview({ c, dirty, changedLabels, previewUrl, focus, overlay, onHide, onPick = () => {} }) {
     const [device, setDevice] = useState("desktop");
-    const imageOf = (id) => media.find((m) => m.id === id)?.url || null;
-    const nameOf = (id) => data.members.find((m) => idEq(m.id, id))?.fullName || "";
-    const width = DEVICES.find((d) => d.key === device).width;
-    const Face = ({ id, name }) => { const src = imageOf(id); return <span className="cpv-face">{src ? <img src={src} alt="" /> : initialsOf(name)}</span>; };
+    const [filter, setFilter] = useState("all");
+    const [stageW, setStageW] = useState(0);
+    const stageRef = useRef(null);
+    const px = DEVICES.find((d) => d.key === device).width;
+    const zoom = stageW ? Math.min(1, stageW / px) : 1;
+    const hints = c.settings?.showSlotHints !== false;
 
     useEffect(() => {
-        const onKey = (e) => e.key === "Escape" && onClose();
+        const el = stageRef.current;
+        if (!el) return undefined;
+        const ro = new ResizeObserver(([e]) => setStageW(e.contentRect.width));
+        ro.observe(el);
+        return () => ro.disconnect();
+    }, []);
+
+    /* full-screen overlay (narrow screens): Esc closes, page behind does not scroll */
+    useEffect(() => {
+        if (!overlay) return undefined;
+        const onKey = (e) => e.key === "Escape" && onHide();
         document.addEventListener("keydown", onKey);
         const prev = document.body.style.overflow;
         document.body.style.overflow = "hidden";
         return () => { document.removeEventListener("keydown", onKey); document.body.style.overflow = prev; };
-    }, [onClose]);
+    }, [overlay, onHide]);
 
-    const member = view === "profiles" ? data.members.find((m) => idEq(m.id, memberId)) : null;
-    const pubMembers = data.members.filter((m) => m.isPublished);
-    const hiddenCount = (view === "members" ? data.members.length - pubMembers.length : view === "postdoctoral" ? data.postdocs.filter((p) => !p.isPublished).length : view === "postgraduate" ? data.students.filter((s) => !s.isPublished).length : 0);
+    /* follow the editor: scroll to the person or section being edited */
+    useEffect(() => {
+        const stage = stageRef.current;
+        if (!stage || !focus) return undefined;
+        if (focus.person) setFilter("all");
+        const t = setTimeout(() => {
+            const byPerson = focus.person ? stage.querySelector(`[data-pid="${CSS.escape(focus.person)}"]`) : null;
+            const el = byPerson || (focus.sec ? stage.querySelector(`#cpv-${focus.sec}`) : null);
+            if (!el) return;
+            const s = stage.getBoundingClientRect();
+            const r = el.getBoundingClientRect();
+            const off = byPerson ? Math.max(12, s.height / 2 - r.height / 2) : 8;
+            stage.scrollBy({ top: r.top - s.top - off, behavior: "smooth" });
+        }, 90);
+        return () => clearTimeout(t);
+    }, [focus, device]);
 
-    const byIds = (links, list) => links.map((l) => ({ ...(list.find((x) => idEq(x.id, l.id)) || {}), role: l.role })).filter((x) => x.name);
-    const heading = view === "profiles" ? "Member profile" : VIEWS.find((v) => v.key === view).title;
+    const countOf = (s) => (s.all ? c.people.length : s.group ? c.people.filter((p) => p.group === s.group).length : Number(s.value) || 0);
+    const lines = c.hero.headline;
+    const heroSec = c.sections.find((s) => s.id === "hero");
+    const rest = c.sections.filter((s) => s.visible && s.id !== "hero");
+    const navList = rest.filter((s) => s.nav !== false);
+    const hiddenCount = c.sections.filter((s) => !s.visible).length;
+    const leaders = c.people.filter((p) => p.group === c.leadership.group);
+    const early = c.people.filter((p) => c.early.groups.includes(p.group));
+    const dir = c.people.filter((p) => filter === "all" || p.group === filter);
+    const heroImg = photoUrl({ photo: c.hero.image });
 
-    let body = null;
-    if (view === "members") {
-        const feat = pubMembers.filter((m) => m.isFeatured);
-        body = (
-            <section className="cpv-sec">
-                <div className="cpv-wrap">
-                    <h2>Our people</h2>
-                    {feat.length > 0 && <p className="cpv-sub">Featured on the Home page: {feat.map((m) => m.fullName).join(", ")}</p>}
-                    {data.categories.map((c) => {
-                        const list = pubMembers.filter((m) => idEq(m.categoryId, c.id) && m.status === "active");
-                        const former = pubMembers.filter((m) => idEq(m.categoryId, c.id) && m.status === "former");
-                        if (!list.length && !former.length) return null;
-                        return (
-                            <div key={c.id} className="cpv-group">
-                                <h3>{c.name}</h3>
-                                <ul className="cpv-grid">
-                                    {[...list, ...former].map((m) => (
-                                        <li key={m.id} className={`cpv-card ${m.status === "former" ? "is-former" : ""}`}>
-                                            <Face id={m.photoId} name={m.fullName} />
-                                            <b>{m.fullName}</b>
-                                            <span>{m.designation}</span>
-                                            {m.coeRole && <small>{m.coeRole}</small>}
-                                            {m.status === "former" && <em>Former member{m.membershipEnd ? `, until ${m.membershipEnd}` : ""}</em>}
-                                        </li>
-                                    ))}
-                                </ul>
-                            </div>
-                        );
-                    })}
+    const supG = supOf(c);
+    const nameById = (id) => c.people.find((x) => x.id === id)?.name;
+    const note = (p) => {
+        if (supG.studentGroups.includes(p.group) && p.supervisor) return `Supervisor: ${nameById(p.supervisor) || "?"}`;
+        if (supG.supervisorGroups.includes(p.group)) { const n = c.people.filter((x) => x.supervisor === p.id).length; return n ? `${n} postgraduate student${n === 1 ? "" : "s"}` : "No postgraduate students"; }
+        return "";
+    };
+    const cls = (p) => `cpv-card ${focus?.person === p.id ? "is-focus" : ""}`;
+
+    const sections = {
+        leadership: () => (
+            <>
+                <h2>{c.leadership.title}</h2><p className="cpv-sub">{c.leadership.text}</p>
+                <ul className="cpv-grid is-big">{leaders.map((p) => (
+                    <li key={p.id} data-pid={p.id} data-edit={`person:${p.id}`} className={cls(p)}><Face p={p} hints={hints} /><b>{p.name}</b><span>{p.role}</span>{p.bio && <small>{p.bio}</small>}{p.area && <em>{p.area}</em>}</li>
+                ))}</ul>
+            </>
+        ),
+        directory: () => (
+            <>
+                <h2>{c.directory.title}</h2><p className="cpv-sub">{c.directory.text}</p>
+                <div className="cpv-tabs">
+                    <button type="button" className={filter === "all" ? "is-on" : ""} onClick={() => setFilter("all")}>{c.directory.allLabel || "Everyone"} <sup>{c.people.length}</sup></button>
+                    {c.groups.map((g) => <button key={g.id} type="button" className={filter === g.id ? "is-on" : ""} onClick={() => setFilter(g.id)}>{g.tab || g.label} <sup>{c.people.filter((p) => p.group === g.id).length}</sup></button>)}
                 </div>
-            </section>
-        );
-    } else if (view === "profiles" && member) {
-        const groups = byIds(member.links.groups, catalog.groups);
-        const projects = byIds(member.links.projects, catalog.projects);
-        const grants = byIds(member.links.grants, catalog.grants);
-        const innovations = byIds(member.links.innovations, catalog.innovations);
-        const linkages = byIds(member.links.linkages, catalog.linkages);
-        const students = data.students.filter((s) => s.isPublished && s.supervisors.some((x) => idEq(x.id, member.id)));
-        const pubs = catalog.publications.filter((p) => p.authorIds.some((a) => idEq(a, member.id)));
-        const cites = catalog.citations.filter((c) => idEq(c.memberId, member.id));
-        const awards = catalog.awards.filter((a) => idEq(a.memberId, member.id));
-        const Block = ({ title, items, render }) => (items.length ? <div className="cpv-block"><h3>{title}</h3><ul>{items.map(render)}</ul></div> : null);
-        body = (
-            <section className="cpv-sec">
-                <div className="cpv-wrap cpv-profile">
-                    <aside>
-                        <Face id={member.photoId} name={member.fullName} />
-                        <h2>{member.fullName || "Unnamed member"}</h2>
-                        <p>{member.designation}</p>
-                        {member.coeRole && <small>{member.coeRole}</small>}
-                        <ul className="cpv-contact">
-                            {member.email && <li>{member.email}</li>}
-                            {member.scopusUrl && <li>Scopus</li>}{member.scholarUrl && <li>Google Scholar</li>}{member.orcidUrl && <li>ORCID</li>}
-                        </ul>
-                        {cites[0] && <div className="cpv-stats"><div><b>{cites[0].total}</b><small>Citations</small></div><div><b>{cites[0].h}</b><small>h-index</small></div><div><b>{cites[0].i10}</b><small>i10</small></div></div>}
-                    </aside>
-                    <div>
-                        {member.biography && <div className="cpv-block"><h3>Biography</h3><p>{member.biography}</p></div>}
-                        <Block title="Qualifications" items={splitList(member.qualifications.replace(/,/g, "\n")).length ? member.qualifications.split("\n").filter((x) => x.trim()) : []} render={(x) => <li key={x}>{x}</li>} />
-                        {splitList(`${member.expertise},${member.researchInterests}`).length > 0 && <div className="cpv-block"><h3>Expertise and interests</h3><div className="cp-tags">{splitList(`${member.expertise},${member.researchInterests}`).map((t) => <span key={t} className="cp-tag">{t}</span>)}</div></div>}
-                        <Block title="Professional roles" items={member.roles} render={(r) => <li key={r.id}><b>{r.roleTitle}</b>, {r.orgName}{r.startYear ? ` (${r.startYear}${r.endYear ? ` to ${r.endYear}` : " to present"})` : ""}</li>} />
-                        <Block title="Research groups" items={groups} render={(g) => <li key={g.id}><b>{g.name}</b>{g.role ? ` · ${g.role}` : ""}</li>} />
-                        <Block title="Research projects" items={projects} render={(g) => <li key={g.id}><b>{g.name}</b>{g.role ? ` · ${g.role}` : ""}</li>} />
-                        <Block title="Research grants" items={grants} render={(g) => <li key={g.id}><b>{g.name}</b>{g.role ? ` · ${g.role}` : ""}</li>} />
-                        <Block title="Innovation and IP" items={innovations} render={(g) => <li key={g.id}><b>{g.name}</b>{g.role ? ` · ${g.role}` : ""}</li>} />
-                        <Block title="Linkages" items={linkages} render={(g) => <li key={g.id}><b>{g.name}</b>{g.role ? ` · ${g.role}` : ""}</li>} />
-                        <Block title="Supervised students" items={students} render={(s) => <li key={s.id}><b>{s.fullName}</b> · {s.level}, {labelOf(STUDENT_STATUS, s.status)}</li>} />
-                        <Block title="Publications" items={pubs} render={(p) => <li key={p.id}>{p.title} ({p.year})</li>} />
-                        <Block title="Awards" items={awards} render={(a) => <li key={a.id}>{a.title} ({a.year})</li>} />
-                    </div>
-                </div>
-            </section>
-        );
-    } else if (view === "postdoctoral") {
-        const list = data.postdocs.filter((p) => p.isPublished);
-        const group = (status, title) => {
-            const items = list.filter((p) => p.status === status);
-            if (!items.length) return null;
-            return (
-                <div className="cpv-group">
-                    <h3>{title}</h3>
-                    <ul className="cpv-grid">
-                        {items.map((p) => (
-                            <li key={p.id} className="cpv-card">
-                                <Face id={p.photoId} name={p.fullName} />
-                                <b>{p.fullName}</b>
-                                <span>{p.researchTopic}</span>
-                                {p.mentors.length > 0 && <small>Mentor: {p.mentors.map((x) => nameOf(x.id)).filter(Boolean).join(", ")}</small>}
-                                {(p.appointmentStart || p.appointmentEnd) && <em>{formatDate(p.appointmentStart)}{p.appointmentEnd ? ` to ${formatDate(p.appointmentEnd)}` : " to present"}</em>}
-                            </li>
-                        ))}
-                    </ul>
-                </div>
-            );
-        };
-        body = <section className="cpv-sec"><div className="cpv-wrap"><h2>Postdoctoral researchers</h2>{group("current", "Current")}{group("former", "Former")}{list.length === 0 && <p className="cpv-sub">No published researchers yet.</p>}</div></section>;
-    } else if (view === "postgraduate") {
-        const list = data.students.filter((s) => s.isPublished);
-        const group = (title, items, alumni) => items.length ? (
-            <div className="cpv-group">
-                <h3>{title}</h3>
-                <ul className="cpv-grid">
-                    {items.map((s) => (
-                        <li key={s.id} className="cpv-card">
-                            <Face id={s.photoId} name={s.fullName} />
-                            <b>{s.fullName}</b>
-                            <span>{s.researchTitle}</span>
-                            <small>{s.level} · {s.supervisors.map((x) => `${nameOf(x.id)} (${labelOf(SUPERVISION_ROLES, x.role).toLowerCase()})`).join(", ")}</small>
-                            {alumni && s.alumniPosition && <em>Now: {s.alumniPosition}</em>}
-                        </li>
-                    ))}
-                </ul>
+                <ul className="cpv-grid">{dir.map((p) => (
+                    <li key={p.id} data-pid={p.id} data-edit={`person:${p.id}`} className={cls(p)}><Face p={p} hints={hints} /><b>{p.name}</b><span>{p.role}</span>{note(p) && <small>{note(p)}</small>}{p.area && <em>{p.area}</em>}</li>
+                ))}</ul>
+                {dir.length === 0 && <p className="cpv-sub">{c.directory.empty}</p>}
+            </>
+        ),
+        early: () => (
+            <>
+                <h2>{c.early.title}</h2><p className="cpv-sub">{c.early.text}</p>
+                <ul className="cpv-rail">{early.map((p) => (
+                    <li key={p.id} data-pid={p.id} data-edit={`person:${p.id}`} className={cls(p)}><Face p={p} hints={hints} /><em>{p.tag || c.groups.find((g) => g.id === p.group)?.tag || p.role}</em><b>{p.name}</b><span>{p.topic || p.area}</span>{note(p) && <small>{note(p)}</small>}</li>
+                ))}</ul>
+            </>
+        ),
+        cta: () => (
+            <div className="cpv-cta-grid">
+                <div><h2>{c.cta.title}</h2><p className="cpv-sub">{c.cta.text}</p>{c.cta.footer && <small>{c.cta.footer}</small>}</div>
+                <ul>{c.cta.items.map((it, i) => <li key={it.id}><i>{String(i + 1).padStart(2, "0")}</i><span><b>{it.title}</b><small>{it.text}</small></span></li>)}</ul>
             </div>
-        ) : null;
-        body = (
-            <section className="cpv-sec"><div className="cpv-wrap">
-                <h2>Postgraduate students</h2>
-                {group("PhD students", list.filter((s) => s.status === "current" && s.level === "PhD"))}
-                {group("Masters students", list.filter((s) => s.status === "current" && s.level === "Masters"))}
-                {group("Alumni", list.filter((s) => s.status === "graduated"), true)}
-                {list.length === 0 && <p className="cpv-sub">No published students yet.</p>}
-            </div></section>
-        );
-    } else {
-        body = <section className="cpv-sec"><div className="cpv-wrap"><p className="cpv-sub">Choose a member to preview their profile.</p></div></section>;
-    }
+        ),
+    };
 
     return (
-        <div className="cpv-overlay" role="dialog" aria-modal="true" aria-label="Page preview">
-            <div className="cpv-bar">
-                <div className="cpv-bar-left">
-                    <span className="cpv-live"><i /> Preview</span>
-                    <small>Your current edits, not the live page.{hiddenCount > 0 && ` ${hiddenCount} draft${hiddenCount === 1 ? "" : "s"} hidden.`}</small>
+        <>
+            <div className="cpv-head">
+                <div className="cpv-head-top">
+                    <span className="cpv-live"><i /> Live draft</span>
+                    <span className={`cpv-state ${dirty ? "is-dirty" : ""}`}>
+                        {dirty ? `Unsaved: ${changedLabels.join(", ")}` : "Same as the saved page"}
+                    </span>
+                    <div className="cpv-head-actions">
+                        {previewUrl && <a className="cpv-icon" href={previewUrl} target="_blank" rel="noreferrer" aria-label="Open saved preview in a new tab" title="Open saved preview"><Icon name="external" size={15} /></a>}
+                        <button type="button" className="cpv-icon" onClick={onHide} aria-label={overlay ? "Close preview" : "Hide preview"} title={overlay ? "Close (Esc)" : "Hide preview"}><Icon name="close" size={15} /></button>
+                    </div>
                 </div>
-                <div className="cpv-devices" role="tablist" aria-label="Screen size">
-                    {DEVICES.map((d) => <button key={d.key} type="button" role="tab" aria-selected={device === d.key} className={device === d.key ? "is-on" : ""} onClick={() => setDevice(d.key)}>{d.label}</button>)}
-                </div>
-                <div className="cpv-bar-right">
-                    {previewUrl && <a className="cpv-bar-btn" href={previewUrl} target="_blank" rel="noreferrer">Open saved preview</a>}
-                    <button type="button" className="cpv-bar-btn" onClick={onClose}>Close <kbd>Esc</kbd></button>
+                <p className="cpv-tip">Tip: click anything in the preview to edit it.</p>
+                <div className="cpv-head-row">
+                    <div className="cpv-devices" role="tablist" aria-label="Screen size">
+                        {DEVICES.map((d) => <button key={d.key} type="button" role="tab" aria-selected={device === d.key} className={device === d.key ? "is-on" : ""} onClick={() => setDevice(d.key)}>{d.label}</button>)}
+                    </div>
+                    <small>{px}px{zoom < 1 ? ` · ${Math.round(zoom * 100)}%` : ""}{hiddenCount > 0 ? ` · ${hiddenCount} hidden` : ""}</small>
                 </div>
             </div>
-            <div className="cpv-stage">
-                <div className={`cpv-frame is-${device}`} style={width ? { width } : undefined}>
+
+            <div className="cpv-stage" ref={stageRef} onClick={(e) => { if (e.target.closest(".cpv-tabs")) return; const t = e.target.closest("[data-edit]"); if (t) onPick(t.getAttribute("data-edit")); }}>
+                <div className="cpv-frame" style={{ width: px, zoom }}>
                     <div className="cpv">
                         <header className="cpv-nav">
                             <b className="cpv-brand"><i />COE-UAS</b>
                             <nav aria-label="Site (preview)">{SITE_NAV.map((n) => <span key={n} className={n === "People" ? "is-on" : ""}>{n}</span>)}</nav>
                             <span className="cpv-cta">Contact us</span>
                         </header>
-                        <div className="cpv-hero"><div className="cpv-wrap"><p><span>People</span> {heading}</p></div></div>
-                        {body}
+
+                        {heroSec?.visible && (
+                            <section className="cpv-hero" id="cpv-hero" data-edit="hero">
+                                {heroImg && <img className="cpv-hero-img" src={heroImg} alt="" />}
+                                <div className="cpv-wrap">
+                                    {c.hero.eyebrow && <p className="cpv-eyebrow">{c.hero.eyebrow}</p>}
+                                    <h1>{lines.map((l, i) => <span key={i} className={l === c.hero.highlight ? "is-hl" : ""}>{l}</span>)}</h1>
+                                    <p className="cpv-lead">{c.hero.lead}</p>
+                                    <div className="cpv-btns"><span className="cpv-btn">{c.hero.primary.label}</span><span className="cpv-btn is-ghost">{c.hero.secondary.label}</span></div>
+                                    {c.hero.caption && <p className="cpv-glance"><b>At a glance</b><span>{c.hero.caption.place} · {c.hero.caption.note}</span></p>}
+                                    <ul className="cpv-stats">{c.hero.stats.map((s, i) => <li key={i}><b>{countOf(s)}{s.suffix}</b><span>{s.label}</span>{s.note && <small>{s.note}</small>}</li>)}</ul>
+                                </div>
+                            </section>
+                        )}
+
+                        {navList.length > 0 && (
+                            <div className="cpv-subnav" data-edit="layout">{navList.map((s, i) => <span key={s.id} className={i === 0 ? "is-on" : ""}>{s.label}</span>)}</div>
+                        )}
+                        {c.ticker.filter(Boolean).length > 0 && <div className="cpv-ticker" id="cpv-ticker" data-edit="ticker">{c.ticker.filter(Boolean).join("  ·  ")}</div>}
+
+                        {rest.map((s) => sections[s.id] && (
+                            <section key={s.id} id={`cpv-${s.id}`} data-edit={`sec:${s.id}`} className={`cpv-sec is-${s.tone || "dark"}`}><div className="cpv-wrap">{sections[s.id]()}</div></section>
+                        ))}
+                        {!heroSec?.visible && rest.length === 0 && <p className="cpv-sub cpv-blank">Every section is hidden.</p>}
                     </div>
                 </div>
             </div>
-        </div>
+        </>
     );
 }
 
 /* -------------------------------- the page -------------------------------- */
 
-const pathInfo = (props, url) => {
-    const view = props.view || VIEWS.find((v) => (url || "").includes(`/people/${v.route}`))?.key || "members";
-    const q = new URLSearchParams((url || "").split("?")[1] || "").get("member");
-    return { view, memberId: props.memberId ?? q ?? null };
-};
+const AREAS = { settings: "Settings", sections: "Sections", hero: "Hero", ticker: "Ticker", groups: "Groups", supervision: "Supervision", people: "People", leadership: "Leadership", directory: "Directory", early: "Next generation", cta: "Join us" };
 
 export default function AdminCOEUASPeople() {
-    const { props, url } = usePage();
-    const live = Boolean(props.people?.data);
+    const { props } = usePage();
+    const live = Boolean(props.people?.content);
     const dialogTitleId = useId();
 
     const seed = useRef(
         live
-            ? { data: props.people.data, catalog: props.people.catalog, history: props.people.history || [] }
-            : { data: sampleData, catalog: sampleCatalog, history: sampleHistory }
+            ? { content: prepare({ ...clone(defaultPeopleContent), ...clone(props.people.content) }, false), history: props.people.history || [] }
+            : { content: prepare(defaultPeopleContent, true), history: sampleHistory }
     ).current;
 
-    const first = pathInfo(props, url);
-    const [saved, setSaved] = useState(() => clone(seed.data));
-    const [data, setData] = useState(() => clone(seed.data));
+    const [saved, setSaved] = useState(() => clone(seed.content));
+    const [c, setC] = useState(() => clone(seed.content));
     const [localHistory, setLocalHistory] = useState(seed.history);
-    const [mediaList, setMediaList] = useState(seed.catalog?.media || []);
     const history = live ? props.people.history || [] : localHistory;
 
-    const [view, setView] = useState(first.view);
-    const [tab, setTab] = useState("content"); // members view: content | categories | history ; others: content | history
-    const [selectedId, setSelectedId] = useState(first.memberId);
-    const [section, setSection] = useState(0);
+    const [tab, setTab] = useState("people");
     const [submitted, setSubmitted] = useState(false);
     const [busy, setBusy] = useState(false);
     const [dialog, setDialog] = useState(null);
     const [creating, setCreating] = useState(null);
-    const [picker, setPicker] = useState(null);
-    const [preview, setPreview] = useState(false);
     const [toast, setToast] = useState(null);
     const busyRef = useRef(false);
+    const [openId, setOpenId] = useState(null);
+    const [problems, setProblems] = useState(false);
+    const [help, setHelp] = useState(() => { try { return localStorage.getItem(HELP_KEY) !== "off"; } catch { return true; } });
+    const [restore, setRestore] = useState(() => {
+        if (typeof window === "undefined") return null;
+        try { const raw = localStorage.getItem(DRAFT_KEY); const d = raw ? JSON.parse(raw) : null; return d && !sameJson(d, seed.content) ? d : null; } catch { return null; }
+    });
+    const undoRef = useRef([]);
+    const redoRef = useRef([]);
+    const lastEdit = useRef(0);
 
-    /* follow the sidebar links */
-    useEffect(() => {
-        const next = pathInfo(props, url);
-        setView(next.view);
-        setTab("content");
-        if (next.memberId !== null && next.memberId !== undefined) setSelectedId(next.memberId);
-    }, [props.view, props.memberId, url]);
+    /* live preview: shown beside the editor on wide screens, as a full-screen layer on narrow ones */
+    const wide = useMedia("(min-width: 1100px)");
+    const [previewWide, setPreviewWide] = useState(true);
+    const [previewNarrow, setPreviewNarrow] = useState(false);
+    const previewOpen = wide ? previewWide : previewNarrow;
+    const togglePreview = () => (wide ? setPreviewWide((v) => !v) : setPreviewNarrow((v) => !v));
+    const hidePreview = useCallback(() => (wide ? setPreviewWide(false) : setPreviewNarrow(false)), [wide]);
 
-    const dirty = useMemo(() => !sameJson(data, saved), [data, saved]);
-    const allErrors = useMemo(() => validate(data), [data]);
+    /* what the preview should scroll to: { sec, person?, n } */
+    const [focus, setFocusRaw] = useState(null);
+    const setFocus = useCallback((f) => setFocusRaw((o) => (o && !f.person && !o.person && f.sec === o.sec ? o : { ...f, n: (o?.n || 0) + 1 })), []);
+    const changeTab = (k) => { setTab(k); if (TAB_SEC[k]) setFocus({ sec: TAB_SEC[k] }); };
+
+    const dirty = useMemo(() => !sameJson(c, saved), [c, saved]);
+    const allErrors = useMemo(() => validate(c), [c]);
     const errors = useMemo(() => ({ ...(props.errors || {}), ...(submitted ? allErrors : {}) }), [props.errors, submitted, allErrors]);
     const totalErrors = Object.keys(allErrors).length;
-    const KEYS = ["categories", "members", "postdocs", "students"];
-    const KEY_LABEL = { categories: "Member categories", members: "Members", postdocs: "Postdoctoral researchers", students: "Postgraduate students" };
-    const changedKeys = useMemo(() => KEYS.filter((k) => !sameJson(data[k], saved[k])), [data, saved]);
-    const changedLabels = changedKeys.map((k) => KEY_LABEL[k]);
+
+    const changedKeys = useMemo(() => Object.keys(AREAS).filter((k) => !sameJson(c[k], saved[k])), [c, saved]);
+    const changedLabels = changedKeys.map((k) => AREAS[k]);
+
+    const errCountOf = (key) => Object.keys(errors).filter((k) => TAB_OF_KEY(k) === key).length;
 
     useEffect(() => {
         if (!toast) return undefined;
@@ -1273,7 +1181,7 @@ export default function AdminCOEUASPeople() {
         return () => clearTimeout(t);
     }, [toast]);
 
-    /* warn before leaving with unsaved changes (moving between the four People links is allowed: same page) */
+    /* warn before leaving with unsaved changes */
     useEffect(() => {
         const beforeUnload = (e) => { if (dirty) { e.preventDefault(); e.returnValue = ""; } };
         window.addEventListener("beforeunload", beforeUnload);
@@ -1286,152 +1194,220 @@ export default function AdminCOEUASPeople() {
         return () => { window.removeEventListener("beforeunload", beforeUnload); if (typeof off === "function") off(); };
     }, [dirty]);
 
-    const edit = (fn) => setData((d) => { const copy = clone(d); fn(copy); return copy; });
+    /* every change goes through commit, so Undo and Redo work everywhere (quick typing counts as one step) */
+    const commit = (next, merge) => {
+        const now = Date.now();
+        if (!(merge && now - lastEdit.current < 900)) undoRef.current = [...undoRef.current.slice(-59), c];
+        lastEdit.current = merge ? now : 0;
+        redoRef.current = [];
+        setC(next);
+    };
+    const edit = (fn) => { const copy = clone(c); fn(copy); commit(copy, true); };
+    const undo = () => { const st = undoRef.current; if (!st.length) return; redoRef.current = [...redoRef.current, c]; setC(st[st.length - 1]); undoRef.current = st.slice(0, -1); lastEdit.current = 0; };
+    const redo = () => { const st = redoRef.current; if (!st.length) return; undoRef.current = [...undoRef.current, c]; setC(st[st.length - 1]); redoRef.current = st.slice(0, -1); lastEdit.current = 0; };
+    const canUndo = undoRef.current.length > 0;
+    const canRedo = redoRef.current.length > 0;
+
+    /* keep unsaved work in the browser, so a closed tab or a crash loses nothing */
+    useEffect(() => {
+        if (restore) return;
+        try { if (dirty) localStorage.setItem(DRAFT_KEY, JSON.stringify(c)); else localStorage.removeItem(DRAFT_KEY); } catch { /* storage not available */ }
+    }, [c, dirty, restore]);
+    const restoreDraft = () => { commit(clone(restore), false); setRestore(null); };
+    const throwAway = () => { try { localStorage.removeItem(DRAFT_KEY); } catch { /* ignore */ } setRestore(null); };
+    const setHelpOn = (on) => { setHelp(on); try { localStorage.setItem(HELP_KEY, on ? "on" : "off"); } catch { /* ignore */ } };
     const askDelete = (info) => setDialog({ type: "delete", ...info });
-    const pickMedia = (opts) => setPicker(opts);
     const finishBusy = () => { setBusy(false); busyRef.current = false; };
-    const catName = (id) => data.categories.find((c) => idEq(c.id, id))?.name || "";
+    const addHistory = (action, label, changes = []) => setLocalHistory((h) => [{ id: Date.now(), user: "You", action, label, at: new Date().toISOString(), changes }, ...h]);
 
-    const go = (next, memberId) => {
-        setView(next);
-        setTab("content");
-        if (memberId !== undefined) { setSelectedId(memberId); setSection(0); }
-        if (live) router.visit(`${BASE}/people/${VIEWS.find((v) => v.key === next).route}${memberId !== undefined && memberId !== null ? `?member=${memberId}` : ""}`, { preserveState: true, preserveScroll: true });
+    /* the "things to fix" list: take the person to the exact box */
+    const goFix = (key) => {
+        setProblems(false);
+        setTab(TAB_OF_KEY(key));
+        if (key.startsWith("p.")) setOpenId(key.split(".")[1]);
+        setTimeout(() => document.querySelector(".cp-field.has-error, .cp-fieldset.has-error")?.scrollIntoView({ behavior: "smooth", block: "center" }), 220);
     };
 
-    const addHistory = (action, label, changes = []) =>
-        setLocalHistory((h) => [{ id: Date.now(), user: "You", action, label, at: new Date().toISOString(), changes }, ...h]);
-
-    const jumpToFirstError = () => {
-        const first = Object.keys(allErrors)[0];
-        if (!first) return;
-        const p = first.split(".");
-        if (p[0] === "c") { setView("members"); setTab("categories"); }
-        else if (p[0] === "p") { setView("postdoctoral"); setTab("content"); }
-        else if (p[0] === "s") { setView("postgraduate"); setTab("content"); }
-        else if (p[0] === "featured") { setView("members"); setTab("content"); }
-        else { setView("profiles"); setTab("content"); setSelectedId(p[1]); setSection(SECTION_OF_FIELD[p[2]] ?? 0); }
-        setTimeout(() => document.querySelector(".cp-field.has-error")?.scrollIntoView({ behavior: "smooth", block: "center" }), 150);
+    /* click something in the preview: open the matching editor and scroll to it */
+    const scrollBlock = (b) => setTimeout(() => document.querySelector(`[data-block="${b}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" }), 180);
+    const pickFromPreview = (t) => {
+        if (!wide) setPreviewNarrow(false);
+        if (t.startsWith("person:")) { const id = t.slice(7); setTab("people"); setOpenId(id); setFocus({ sec: "directory", person: id }); return; }
+        if (t === "hero") { changeTab("hero"); scrollBlock("hero"); return; }
+        if (t === "ticker") { changeTab("join"); scrollBlock("ticker"); return; }
+        if (t === "layout") { changeTab("sections"); return; }
+        if (t.startsWith("sec:")) {
+            const id = t.slice(4);
+            if (id === "cta") { changeTab("join"); scrollBlock("cta"); } else { changeTab("sections"); scrollBlock(id); }
+        }
     };
 
-    /* ---- actions ---- */
     const save = () => {
         if (!dirty || busy) return;
         if (totalErrors) {
             setSubmitted(true);
-            setToast({ tone: "error", text: `Fix ${totalErrors} field${totalErrors === 1 ? "" : "s"} before saving.` });
-            jumpToFirstError();
+            setProblems(true);
             return;
         }
         setBusy(true); busyRef.current = true;
-        const payload = Object.fromEntries(changedKeys.map((k) => [k, data[k]]));
         const done = () => {
-            setSaved(clone(data));
+            setSaved(clone(c));
             setSubmitted(false);
             if (!live) addHistory("UPDATE", changedLabels.join(", "), changedLabels.map((l) => ({ field: l, from: "Previous version", to: "Updated" })));
-            setToast({ tone: "ok", text: "Saved. Published records are now live on the website." });
+            setToast({ tone: "ok", text: "Saved. The People page now shows these changes." });
             finishBusy();
         };
-        if (live) router.put(ENDPOINTS.save, payload, { preserveScroll: true, preserveState: true, onSuccess: done, onError: () => { finishBusy(); setSubmitted(true); setToast({ tone: "error", text: "The server rejected some values. Check the highlighted fields." }); } });
+        if (live) router.put(ENDPOINTS.save, { content: c }, { preserveScroll: true, preserveState: true, onSuccess: done, onError: () => { finishBusy(); setSubmitted(true); setToast({ tone: "error", text: "The server rejected some values. Check the highlighted fields." }); } });
         else setTimeout(done, 350);
     };
 
     const confirmDelete = () => {
         dialog.onConfirm();
-        if (!live) addHistory("DELETE", `${VIEWS.find((v) => v.key === view).title}: ${dialog.what}`, [{ field: "Moved to Trash", from: dialog.what, to: "(deleted)" }]);
-        setToast({ tone: "ok", text: `“${dialog.what}” moved to Trash. It leaves the website when you save.` });
-        if (view === "profiles" && data.members.find((m) => idEq(m.id, selectedId))?.fullName === dialog.what) setSelectedId(null);
+        if (!live) addHistory("DELETE", `${TABS.find((t) => t.key === tab).label}: ${dialog.what}`, [{ field: "Removed", from: dialog.what, to: "(deleted)" }]);
+        setToast({ tone: "ok", text: `“${dialog.what}” removed. It leaves the website when you save.` });
         setDialog(null);
     };
 
-    const openNew = () => setCreating({ name: "", categoryId: data.categories[0]?.id ?? null, error: "" });
-    const createMember = () => {
-        if (!creating.name.trim()) { setCreating({ ...creating, error: "Write the member's name." }); return; }
-        if (!creating.categoryId) { setCreating({ ...creating, error: "Add a category first (Directory → Categories)." }); return; }
-        const m = blankMember(creating.name.trim(), creating.categoryId);
-        edit((d) => { d.members.push(m); });
+    const discard = () => { commit(clone(saved), false); setSubmitted(false); setToast({ tone: "info", text: "Changes discarded." }); };
+    const resetToDefault = () => askDelete({ what: "all People page content", note: "This restores the built-in sample content.", confirmText: "Reset", onConfirm: () => commit(prepare(defaultPeopleContent, true), false) });
+
+    const openNew = () => setCreating({ name: "", group: c.groups[0]?.id ?? "", role: "", supervisor: "", error: "" });
+    const createPerson = () => {
+        if (!creating.name.trim()) { setCreating({ ...creating, error: "Please type the person's name." }); return; }
+        if (!creating.group) { setCreating({ ...creating, error: "Please pick a category." }); return; }
+        const g = c.groups.find((x) => x.id === creating.group);
+        const taken = new Set(c.people.map((x) => x.id));
+        const base = slugify(creating.name) || uid("p");
+        let id = base;
+        let n = 2;
+        while (taken.has(id)) { id = `${base}-${n}`; n += 1; }
+        const p = { ...blankPerson(creating.name.trim(), creating.group), id, role: creating.role.trim() || g?.label || "" };
+        if (creating.supervisor && supOf(c).studentGroups.includes(creating.group)) p.supervisor = creating.supervisor;
+        edit((d) => { d.people.push(p); });
         setCreating(null);
-        setToast({ tone: "ok", text: "Member added as a draft. Fill in the profile, then save." });
-        go("profiles", m.id);
+        setTab("people");
+        setOpenId(p.id);
+        setFocus({ sec: "directory", person: p.id });
+        setToast({ tone: "ok", text: `${p.name} added. Add a photo and details below, then press Save changes.` });
     };
 
-    const uploadMedia = (file) => {
-        const local = { id: Date.now(), name: file.name, type: "image", alt: "", size: `${(file.size / 1048576).toFixed(1)} MB`, url: URL.createObjectURL(file) };
+    /* upload a photo; onDone receives the stored file name */
+    const upload = (file, onDone) => {
         if (live) {
-            router.post(ENDPOINTS.upload, { file }, { forceFormData: true, preserveScroll: true, preserveState: true, onSuccess: () => setToast({ tone: "ok", text: `${file.name} uploaded.` }), onError: () => setToast({ tone: "error", text: "The upload failed. Try a smaller image." }) });
+            router.post(ENDPOINTS.upload, { file }, {
+                forceFormData: true, preserveScroll: true, preserveState: true,
+                onSuccess: (page) => {
+                    const path = page?.props?.flash?.path || page?.props?.uploaded?.path;
+                    if (path) onDone(String(path).replace(IMG, ""));
+                    setToast({ tone: "ok", text: path ? `${file.name} uploaded.` : `${file.name} uploaded. Type its file name in the photo field.` });
+                },
+                onError: () => setToast({ tone: "error", text: "The upload failed. Try a smaller image." }),
+            });
         } else {
-            setMediaList((m) => [local, ...m]);
+            onDone(URL.createObjectURL(file));
             setToast({ tone: "ok", text: `${file.name} added (sample data, not stored).` });
         }
     };
 
     /* Ctrl / Cmd + S saves */
     useEffect(() => {
-        const onKey = (e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") { e.preventDefault(); save(); } };
+        const onKey = (e) => {
+            if (!(e.metaKey || e.ctrlKey)) return;
+            const k = e.key.toLowerCase();
+            if (k === "s") { e.preventDefault(); save(); return; }
+            if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return; /* typing boxes keep their own undo */
+            if (k === "z") { e.preventDefault(); if (e.shiftKey) redo(); else undo(); } else if (k === "y") { e.preventDefault(); redo(); }
+        };
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
     });
 
-    const media = live ? props.people.catalog?.media || mediaList : mediaList;
-    const catalog = { groups: [], projects: [], grants: [], innovations: [], linkages: [], publications: [], citations: [], awards: [], ...(live ? props.people.catalog : seed.catalog) };
-    const ctx = { data, edit, errors, media, catalog, askDelete, pickMedia, go, openNew, catName };
-
-    const current = VIEWS.find((v) => v.key === view);
-    const tabs = view === "members" ? [["content", "Directory"], ["categories", "Categories"], ["history", "History"]] : [["content", view === "profiles" ? "Profile" : "List"], ["history", "History"]];
-    const selected = data.members.find((m) => idEq(m.id, selectedId));
-    const published = data.members.filter((m) => m.isPublished).length;
+    const ctx = { c, edit, errors, askDelete, openNew, upload, setFocus, openId, setOpenId };
+    const visibleSections = c.sections.filter((s) => s.visible && s.id !== "hero").length;
 
     return (
         <Ctx.Provider value={ctx}>
             <div className="coeuas-people">
                 <div className="cp-heading">
                     <div>
-                        <h1>{view === "profiles" && selected ? selected.fullName || "Member profile" : current.title}</h1>
-                        <p>{current.text}</p>
+                        <h1>People page</h1>
+                        <p>Edit everything on the public People page. The preview on the right shows your draft as you type.</p>
                         <div className="cp-status">
-                            <span className="cp-pill is-ok">{published} of {data.members.length} members published</span>
+                            <span className="cp-pill is-ok">{c.people.length} people in {c.groups.length} categories</span>
+                            <span className="cp-pill">{visibleSections} sections visible</span>
                             {dirty && <span className="cp-pill is-warn">Unsaved: {changedLabels.join(", ")}</span>}
                             {totalErrors > 0 && submitted && <span className="cp-pill is-danger">{totalErrors} to fix</span>}
                         </div>
                     </div>
                     <div className="cp-actions">
-                        {view === "profiles" && selected && <button type="button" className="cp-btn-outline" onClick={() => go("members")}><Icon name="back" size={16} /> Directory</button>}
-                        {view === "profiles" && selected && (
-                            <select className="cp-input cp-switcher" aria-label="Switch member" value={selected.id} onChange={(e) => go("profiles", e.target.value)}>
-                                {data.members.map((m) => <option key={m.id} value={m.id}>{m.fullName || "Unnamed member"}</option>)}
-                            </select>
-                        )}
-                        <button type="button" className="cp-btn-outline" onClick={() => setPreview(true)}><Icon name="eye" size={16} /> Preview</button>
+                        <button type="button" className="cp-btn-outline" onClick={undo} disabled={!canUndo} title="Undo your last change (Ctrl+Z)"><Icon name="undo" size={16} /> Undo</button>
+                        <button type="button" className="cp-btn-outline" onClick={redo} disabled={!canRedo} title="Put the change back (Ctrl+Y)"><Icon name="redo" size={16} /> Redo</button>
+                        {!help && <button type="button" className="cp-btn-outline" onClick={() => setHelpOn(true)}><Icon name="help" size={16} /> Help</button>}
+                        <button type="button" className="cp-btn-outline" onClick={resetToDefault}><Icon name="reset" size={16} /> Reset</button>
+                        <button type="button" className="cp-btn-outline" aria-pressed={previewOpen} onClick={togglePreview}><Icon name={previewOpen ? "eyeoff" : "eye"} size={16} /> {previewOpen ? "Hide preview" : "Show preview"}</button>
                         <button type="button" className="cp-btn-dark" onClick={save} disabled={!dirty || busy}>
                             <span className="cp-btn-icon"><Icon name="save" size={16} /></span> {busy ? "Saving..." : "Save changes"}
                         </button>
                     </div>
                 </div>
 
-                {!live && <p className="cp-note"><Icon name="alert" size={16} /><span>Sample data. Every control works, but nothing is stored until your controller sends the <b>people</b> prop.</span></p>}
+                {restore && (
+                    <div className="cp-restore" role="alert">
+                        <span><b>Welcome back!</b> We kept your unsaved work from last time. Do you want it back?</span>
+                        <div><button type="button" className="cp-btn-small" onClick={restoreDraft}>Yes, bring it back</button><button type="button" className="cp-btn-small" onClick={throwAway}>No, start fresh</button></div>
+                    </div>
+                )}
 
-                <div className="cp-tabs" role="tablist" aria-label="People editor">
-                    {tabs.map(([key, label]) => (
-                        <button key={key} type="button" role="tab" aria-selected={tab === key} className={tab === key ? "is-active" : ""} onClick={() => setTab(key)}>
-                            {label}
-                            {key === "history" && <span className="cp-badge">{history.length}</span>}
-                            {key === "categories" && Object.keys(errors).some((k) => k.startsWith("c.")) && <span className="cp-badge-error">!</span>}
-                        </button>
-                    ))}
+                {help && (
+                    <div className="cp-help">
+                        <ol>
+                            <li><b>1</b><span>Pick what to change. Use the tabs, or <em>click it in the preview</em>.</span></li>
+                            <li><b>2</b><span>Type your change. The preview on the right updates right away.</span></li>
+                            <li><b>3</b><span>Press <em>Save changes</em>. Made a mistake? Press <em>Undo</em>.</span></li>
+                        </ol>
+                        <button type="button" className="cp-help-x" aria-label="Hide tips" onClick={() => setHelpOn(false)}><Icon name="close" size={14} /></button>
+                    </div>
+                )}
+
+                {!live && <p className="cp-note"><Icon name="alert" size={16} /><span>Sample data. Every control works, but nothing is stored until your controller sends the <b>people.content</b> prop.</span></p>}
+
+                <div className={`cp-split ${previewOpen && wide ? "has-preview" : ""}`}>
+                    <div className="cp-main">
+                        <div className="cp-tabs" role="tablist" aria-label="People page editor">
+                            {TABS.map((t) => (
+                                <button key={t.key} type="button" role="tab" aria-selected={tab === t.key} className={tab === t.key ? "is-active" : ""} onClick={() => changeTab(t.key)}>
+                                    {t.label}
+                                    {t.key === "history" && <span className="cp-badge">{history.length}</span>}
+                                    {t.key === "people" && <span className="cp-badge">{c.people.length}</span>}
+                                    {t.key !== "history" && errCountOf(t.key) > 0 && <span className="cp-badge-error">{errCountOf(t.key)}</span>}
+                                </button>
+                            ))}
+                        </div>
+
+                        {tab === "people" && <PeopleTab />}
+                        {tab === "groups" && <GroupsTab />}
+                        {tab === "hero" && <HeroTab />}
+                        {tab === "sections" && <SectionsTab />}
+                        {tab === "join" && <JoinTab />}
+                        {tab === "history" && <HistoryPanel history={history} />}
+                    </div>
+
+                    {previewOpen && (
+                        <aside className={`cp-prev ${wide ? "" : "is-overlay"}`} aria-label="Live draft preview">
+                            <LivePreview c={c} dirty={dirty} changedLabels={changedLabels} previewUrl={props.people?.previewUrl} focus={focus} overlay={!wide} onHide={hidePreview} onPick={pickFromPreview} />
+                        </aside>
+                    )}
                 </div>
 
-                {tab === "history" && <HistoryPanel history={history} />}
-                {tab === "categories" && view === "members" && <div className="cp-panel"><CategoriesTab /></div>}
-                {tab === "content" && view === "members" && <div className="cp-panel"><DirectoryTab /></div>}
-                {tab === "content" && view === "profiles" && <ProfileView memberId={selectedId} section={section} setSection={setSection} />}
-                {tab === "content" && view === "postdoctoral" && <PostdocView />}
-                {tab === "content" && view === "postgraduate" && <StudentView />}
+                {!previewOpen && !wide && (
+                    <button type="button" className="cp-fab" onClick={togglePreview}><Icon name="eye" size={16} /> Live preview</button>
+                )}
 
                 {dirty && (
                     <div className="cp-savebar" role="region" aria-label="Unsaved changes">
                         <span className="cp-savebar-text"><i /> {changedLabels.length} area{changedLabels.length === 1 ? "" : "s"} edited, not saved</span>
                         <div>
-                            <button type="button" className="cp-btn-ghost" onClick={() => { setData(clone(saved)); setSubmitted(false); setToast({ tone: "info", text: "Changes discarded." }); }} disabled={busy}>Discard</button>
+                            <button type="button" className="cp-btn-ghost" onClick={discard} disabled={busy}>Discard</button>
                             <button type="button" className="cp-btn-accent" onClick={save} disabled={busy}>{busy ? "Saving..." : "Save changes"}</button>
                         </div>
                     </div>
@@ -1441,44 +1417,81 @@ export default function AdminCOEUASPeople() {
                     <div className="cp-overlay" onMouseDown={(e) => e.target === e.currentTarget && setDialog(null)}>
                         <div className="cp-dialog cp-small" role="alertdialog" aria-modal="true" aria-labelledby={dialogTitleId}>
                             <span className="cp-dialog-icon is-danger"><Icon name="trash" size={22} /></span>
-                            <h2 id={dialogTitleId}>Delete “{dialog.what}”?</h2>
-                            <p>{dialog.note ? `${dialog.note} ` : ""}It moves to Deleted content, where only the Super Admin can restore or purge it. It leaves the website when you save.</p>
+                            <h2 id={dialogTitleId}>{dialog.confirmText || "Remove"} “{dialog.what}”?</h2>
+                            <p>{dialog.note ? `${dialog.note} ` : ""}Nothing changes on the website until you save, and Discard brings it back.</p>
                             <div className="cp-dialog-actions">
                                 <button type="button" className="cp-btn-outline" onClick={() => setDialog(null)} autoFocus>Keep it</button>
-                                <button type="button" className="cp-btn-danger" onClick={confirmDelete}><Icon name="trash" size={15} /> Move to Trash</button>
+                                <button type="button" className="cp-btn-danger" onClick={confirmDelete}><Icon name="trash" size={15} /> {dialog.confirmText || "Remove"}</button>
                             </div>
                         </div>
                     </div>
                 )}
 
-                {creating && (
-                    <div className="cp-overlay" onMouseDown={(e) => e.target === e.currentTarget && setCreating(null)}>
-                        <div className="cp-dialog cp-small" role="dialog" aria-modal="true" aria-labelledby={dialogTitleId}>
-                            <span className="cp-dialog-icon"><Icon name="plus" size={22} /></span>
-                            <h2 id={dialogTitleId}>New member</h2>
-                            <p>Start with the name and category. You fill in the 13 profile sections next, and the member stays a draft until you publish.</p>
-                            <label className={`cp-field ${creating.error && !creating.name.trim() ? "has-error" : ""}`}>
-                                <span className="cp-field-top"><span>Full name</span></span>
-                                <input className="cp-input" value={creating.name} autoFocus onChange={(e) => setCreating({ ...creating, name: e.target.value, error: "" })} onKeyDown={(e) => e.key === "Enter" && createMember()} />
-                            </label>
-                            <label className="cp-field">
-                                <span className="cp-field-top"><span>Category</span></span>
-                                <select className="cp-input" value={creating.categoryId ?? ""} onChange={(e) => setCreating({ ...creating, categoryId: e.target.value ? Number(e.target.value) || e.target.value : null, error: "" })}>
-                                    <option value="">Choose a category</option>
-                                    {data.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                                </select>
-                            </label>
-                            {creating.error && <em className="cp-error"><Icon name="alert" size={13} /> {creating.error}</em>}
-                            <div className="cp-dialog-actions">
-                                <button type="button" className="cp-btn-outline" onClick={() => setCreating(null)}>Cancel</button>
-                                <button type="button" className="cp-btn-dark" onClick={createMember}>Create and edit profile</button>
-                            </div>
+                {problems && (
+                    <div className="cp-overlay" onMouseDown={(e) => e.target === e.currentTarget && setProblems(false)}>
+                        <div className="cp-dialog" role="alertdialog" aria-modal="true" aria-labelledby={dialogTitleId}>
+                            <span className="cp-dialog-icon is-danger"><Icon name="alert" size={22} /></span>
+                            <h2 id={dialogTitleId}>Almost there! {totalErrors} thing{totalErrors === 1 ? "" : "s"} to fix first</h2>
+                            <p>Press “Go fix it” and we will take you to the exact box. Nothing is lost.</p>
+                            <ul className="cp-problems">
+                                {Object.entries(allErrors).map(([k, msg]) => (
+                                    <li key={k}>
+                                        <span><b>{whereOf(k, c)}</b><small>{msg}</small></span>
+                                        <button type="button" className="cp-btn-small" onClick={() => goFix(k)}>Go fix it</button>
+                                    </li>
+                                ))}
+                            </ul>
+                            <div className="cp-dialog-actions"><button type="button" className="cp-btn-outline" onClick={() => setProblems(false)}>Close</button></div>
                         </div>
                     </div>
                 )}
 
-                {picker && <MediaPicker state={picker} media={media} onClose={() => setPicker(null)} onUpload={uploadMedia} />}
-                {preview && <PreviewModal data={data} media={media} catalog={catalog} view={view} memberId={selectedId} previewUrl={props.people?.previewUrl} onClose={() => setPreview(false)} />}
+                {creating && (() => {
+                    const sp = supOf(c);
+                    const isStu = sp.studentGroups.includes(creating.group);
+                    const g = c.groups.find((x) => x.id === creating.group);
+                    const fellows = c.people.filter((x) => sp.supervisorGroups.includes(x.group));
+                    return (
+                        <div className="cp-overlay" onMouseDown={(e) => e.target === e.currentTarget && setCreating(null)}>
+                            <div className="cp-dialog cp-small" role="dialog" aria-modal="true" aria-labelledby={dialogTitleId}>
+                                <span className="cp-dialog-icon"><Icon name="plus" size={22} /></span>
+                                <h2 id={dialogTitleId}>Add a person</h2>
+                                <p>Answer these questions. You add the photo and the rest on the next screen.</p>
+                                <label className={`cp-field ${creating.error && !creating.name.trim() ? "has-error" : ""}`}>
+                                    <span className="cp-field-top"><span>1. What is their name?</span></span>
+                                    <input className="cp-input" value={creating.name} autoFocus placeholder="For example Dr. Aisyah Rahman" onChange={(e) => setCreating({ ...creating, name: e.target.value, error: "" })} onKeyDown={(e) => e.key === "Enter" && createPerson()} />
+                                </label>
+                                <fieldset className="cp-fieldset">
+                                    <legend>2. Which category are they in?</legend>
+                                    <div className="cp-radios">
+                                        {c.groups.map((x) => (
+                                            <button key={x.id} type="button" aria-pressed={creating.group === x.id} className={`cp-radio ${creating.group === x.id ? "is-on" : ""}`} onClick={() => setCreating({ ...creating, group: x.id, supervisor: "", error: "" })}>{x.label}</button>
+                                        ))}
+                                    </div>
+                                </fieldset>
+                                <label className="cp-field">
+                                    <span className="cp-field-top"><span>3. Job title (you can skip this)</span></span>
+                                    <input className="cp-input" value={creating.role} placeholder={g?.label || "For example Research Fellow"} onChange={(e) => setCreating({ ...creating, role: e.target.value })} onKeyDown={(e) => e.key === "Enter" && createPerson()} />
+                                    <em className="cp-hint">If you leave it empty we use the category name.</em>
+                                </label>
+                                {isStu && (
+                                    <label className="cp-field">
+                                        <span className="cp-field-top"><span>4. Who supervises them? (you can skip this)</span></span>
+                                        <select className="cp-input" value={creating.supervisor} onChange={(e) => setCreating({ ...creating, supervisor: e.target.value })}>
+                                            <option value="">Not decided yet</option>
+                                            {fellows.map((x) => <option key={x.id} value={x.id}>{x.name || "Unnamed"}</option>)}
+                                        </select>
+                                    </label>
+                                )}
+                                {creating.error && <em className="cp-error"><Icon name="alert" size={13} /> {creating.error}</em>}
+                                <div className="cp-dialog-actions">
+                                    <button type="button" className="cp-btn-outline" onClick={() => setCreating(null)}>Cancel</button>
+                                    <button type="button" className="cp-btn-dark" onClick={createPerson}>Add person</button>
+                                </div>
+                            </div>
+                        </div>
+                    );
+                })()}
 
                 {toast && (
                     <div className={`cp-toast is-${toast.tone}`} role="status">
